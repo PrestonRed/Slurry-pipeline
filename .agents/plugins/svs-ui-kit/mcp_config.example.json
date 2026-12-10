@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "svs-ui-kit": {
+      "command": "node",
+      "args": [
+        "<ABSOLUTE_PATH_TO_WORKSPACE>/reactuikit-mcp-master/reactuikit-mcp-master/mcp-launcher.mjs"
+      ],
+      "env": {
+        "UI_KIT_MCP_WORKSPACE_ROOT": "<ABSOLUTE_PATH_TO_WORKSPACE>"
+      }
+    }
+  }
+}

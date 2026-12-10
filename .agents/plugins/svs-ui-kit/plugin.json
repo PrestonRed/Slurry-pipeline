@@ -1,0 +1,6 @@
+{
+  "name": "svs-ui-kit",
+  "displayName": "SVS UI Kit MCP",
+  "description": "Local MCP server and frontend agent rules for the svs-react-ui component library.",
+  "version": "0.1.0"
+}

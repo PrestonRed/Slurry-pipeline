@@ -10,11 +10,13 @@ change requests `CR-1` through `CR-6` from `комментарии к спеке
 angular point layout, sector wear profiles, UI measurement editing, forecast adequacy checks,
 corner-pipe wear multiplier, and OLS historical wear-rate mode with 180-degree turn alignment).
 
-All business thresholds, wear rates, sector profiles, feature multipliers, criticality categories,
-colors, and alert horizons MUST be stored in configurable database dictionaries (`NFR-7`), never
-hardcoded as code constants. The Excel ingestion module MUST conform to actual shop-floor `.xlsx`
-files (variable 8–44 measurement points, merged cells, special rows `Бандаж`/`УГОЛ`, partial loads,
-and row-level fault tolerance without failing valid rows).
+All business thresholds (including emergency, replacement, and turn thicknesses), wear rates,
+sector profiles, feature multipliers, criticality categories, colors, and alert horizons MUST be
+stored in configurable database dictionaries (`NFR-7`), never hardcoded as code constants. The Excel
+ingestion module MUST conform to actual shop-floor `.xlsx` files (variable 8–44 measurement points,
+merged cells, special rows `Бандаж`/`УГОЛ`, partial loads, row-level fault tolerance without failing
+valid rows), MUST provide a downloadable standardized contractor Excel template, and MUST support
+transactional rollback (deletion) of an uploaded batch together with its imported measurements.
 
 ### II. Deterministic Isolated Calculation Core
 
@@ -25,9 +27,12 @@ functions independent of HTTP frameworks, DI containers, and database drivers.
 Calculations MUST support per-point wear rates (`V_i`), automatic switching between historical
 OLS regression mode (`CR-6`, enabled by default for ≥3 consecutive calendar years after last
 installation with 180-degree orientation normalization for a single turn) and normative cascade
-mode (`V_cascade * K_feature * K_sector`), and fixed-period scheduling for non-measurable pipes.
+mode (`V_cascade * K_feature * K_sector`), fixed-period scheduling for non-measurable pipes,
+emergency-state detection (`t_now <= emergency_thickness_mm`), negative-dynamics anomaly flagging
+(`last_point > prev_point`), and separate approaching-horizon tracking for replacement vs. turn.
 All recalculations MUST be idempotent full recalculations of affected pipes triggered automatically
-on measurement uploads, manual edits, repair history updates, and dictionary/attribute changes.
+on measurement uploads, upload rollbacks, manual edits, repair history updates, dictionary/attribute
+changes, and calendar-day rollover so projected thicknesses always reflect the current date.
 
 ### III. Strict Layered Application Architecture (Portable Electron MVP & Server Profile)
 
@@ -129,13 +134,18 @@ Testing gates:
 Delivery follows the five incremental stages from `F-1.md` (with `CR-1…CR-6` integrated):
 1. **Stage 0 (Skeleton)**: Repo, Docker Compose (`api`, `db`, `frontend`), Alembic migrations,
    local/AD auth & RBAC, `/health` + `/ready`, SPA shell on `svs-react-ui`, lint/type/test CI.
-2. **Stage 1 (MVP)**: Dictionaries (`FR-2…FR-5` + `CR-1/CR-2/CR-5/CR-6` config), Excel parser
-   (`FR-6`), full calculation core (`FR-7` + `CR-1/CR-2/CR-4/CR-5/CR-6`), state matrix
-   (`FR-8.1–8.3`), basic pipe card + measurement table + UI editing (`CR-3`), historical data
-   migration (`FR-14`), pilot filter (PV 1, Line 1, PK 0–6).
-3. **Stage 2 (V1)**: Full pipe passport (4 polar ECharts diagrams with CR-1 layout, comments),
-   KPI dashboard & 24-month chart (`FR-8.4`), filters/search (`FR-8.6`), Excel export (`FR-10`),
-   audit log (`FR-13`).
+2. **Stage 1 (MVP)**: Dictionaries (`FR-2…FR-5` + `CR-1/CR-2/CR-5/CR-6` config, emergency
+   thresholds, per-pipeline wear cascade UI, configurable degree/point sector profiles), Excel
+   parser (`FR-6`) with contractor template download and batch upload rollback, full calculation
+   core (`FR-7` + `CR-1/CR-2/CR-4/CR-5/CR-6` + negative dynamics + date-fresh projection), state
+   matrix (`FR-8.1–8.4` with customer 5-card KPI dashboard including current-year measurement
+   coverage and 24-month grouped forecast chart), pipe passport with current-date forecast profile
+   and inline attributes + measurement table + UI editing (`CR-3`), historical data migration
+   (`FR-14`).
+3. **Stage 2 (V1)**: Extended pipe passport (4 polar ECharts diagrams with time-slider, comments),
+   advanced filters (`FR-8.6`), Excel export (`FR-10`), full admin audit log UI (`FR-13`), web
+   server deployment after desktop feedback sign-off, and coordinate-based pipeline geo-map
+   visualization (concluding phase, aligned with corporate SARKS concept).
 4. **Stage 3 (V2a)**: Subscriptions, scheduled email reports, event notifications (`FR-11`).
 5. **Stage 4 (V2b)**: Self-hosted LLM AI chat with RAG and read-only tools (`FR-12`).
 
@@ -184,4 +194,4 @@ MUST verify compliance with these principles.
   governance/principle changes, `MINOR` for new principles or material expansions, `PATCH` for
   clarifications) and MUST update `Last Amended` and include a Sync Impact Report during review.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-10 | **Last Amended**: 2026-12-10 (Added Electron Portable Desktop MVP profile with embedded SQLite and passwordless immediate launch with in-app role/user switching)
+**Version**: 1.2.0 | **Ratified**: 2026-12-10 | **Last Amended**: 2026-12-24 (Promoted customer KPI layout with emergency & coverage metrics, 24-month forecast chart, Excel template download, upload rollback, and enhanced sector/cascade controls into MVP Stage 1 per customer review 15-24.12.2026)

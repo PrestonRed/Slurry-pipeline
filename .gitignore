@@ -19,9 +19,15 @@ dist/
 build/
 *.egg-info/
 
-# Node / Frontend
+# Node / Frontend / Electron
 node_modules/
 .dist/
+.tmp-entries/
+.tmp-dist/
+dist-electron/
+release/
+portable-data/
+coverage/
 frontend/dist/
 *.tsbuildinfo
 npm-debug.log*

@@ -1,0 +1,40 @@
+{
+  "name": "slurry-pipeline-portable",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Портативное приложение контроля и прогнозирования износа пульповодов (MVP)",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "build:renderer": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start:electron": "electron .",
+    "dev": "npm run build && electron .",
+    "dist:portable": "npm run build && electron-builder --win portable dir --config electron-builder.yml"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sql.js": "^1.13.0",
+    "svs-react-ui": "file:./vendor/svs-react-ui-13.5.0.tgz",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/sql.js": "^1.4.9",
+    "@vitejs/plugin-react": "^5.0.0",
+    "@vitest/coverage-v8": "^3.1.0",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.3",
+    "vite": "^7.0.0",
+    "vitest": "^3.1.0"
+  }
+}

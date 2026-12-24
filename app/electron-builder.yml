@@ -1,0 +1,26 @@
+appId: com.slurry.pipeline.wearcontrol
+productName: SlurryPipeline
+artifactName: SlurryPipeline-Portable.${ext}
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+  - "!node_modules/**/test/**"
+  - "!node_modules/**/*.md"
+asar: true
+asarUnpack:
+  - dist-electron/sql-wasm.wasm
+  - dist-electron/migrations/**/*
+win:
+  signAndEditExecutable: false
+  target:
+    - target: portable
+      arch:
+        - x64
+    - target: dir
+      arch:
+        - x64
+portable:
+  artifactName: SlurryPipeline-Portable.exe

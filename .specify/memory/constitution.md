@@ -29,35 +29,37 @@ mode (`V_cascade * K_feature * K_sector`), and fixed-period scheduling for non-m
 All recalculations MUST be idempotent full recalculations of affected pipes triggered automatically
 on measurement uploads, manual edits, repair history updates, and dictionary/attribute changes.
 
-### III. Strict Backend Layered Architecture (Python / Litestar)
+### III. Strict Layered Application Architecture (Portable Electron MVP & Server Profile)
 
-Backend services MUST follow Corporate Development Standard V2 (`02. Требования к коду`) using
-Python + **Litestar**, **Pydantic v2**, **SQLAlchemy 2 (async)**, **Alembic**, **dishka** (DI),
-**uvicorn**, **loguru**, and **uv** (`pyproject.toml` + `uv.lock`):
+For the **MVP Portable Desktop Delivery Profile** (ratified in v1.1.0), the application MUST be built
+as a self-contained **Electron + strict TypeScript** portable Windows application (`electron-builder`
+`portable` target) requiring zero external runtimes (no Python, PostgreSQL, or Docker on the host PC):
 
-- `src/api/`: HTTP adaptation, versioned routes (`v1`), Pydantic DTOs; MUST NOT contain business
-  logic or direct DAO/storage calls (sole exception: `/ready` dependency checks).
-- `src/services/`: Business logic, RBAC enforcement, calculations, state transitions, and transaction
-  boundaries; MUST NOT depend on Litestar or `dishka` (dependencies injected via constructor).
-- `src/dao/`: Database queries, repositories, and external transport clients; MUST NOT build HTTP
-  responses.
-- `src/config/`: Typed Pydantic configuration validated fail-fast at startup.
-- `src/internal/`: DI providers (`dishka`), resource lifecycle management, and scheduled jobs.
-- `src/shared/`: Strictly cross-layer primitives; no dumping-ground `utils.py`, no transport or DI
-  dependencies.
-- `main.py`: Explicit composition root (config, logging, DI, HTTP app, lifespan).
+- `electron/main/`: Main process composition root, window lifecycle, strict IPC handlers (thin
+  transport adapters validating payloads with Zod; MUST NOT contain business logic or raw SQL).
+- `electron/preload/`: Minimal `contextBridge` typed API exposing ONLY explicit allowlisted IPC
+  channels (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`).
+- `src/domain/` (or `electron/core/`): Pure deterministic calculation core (`FR-7 + CR-1…CR-6`) and
+  Excel parser module (`FR-6`) with zero Electron, HTTP, or DB dependencies.
+- `electron/services/`: Business logic, RBAC enforcement, transaction boundaries, recalculation
+  orchestration, and audit logging.
+- `electron/dao/`: SQLite repository layer (`better-sqlite3` or pure-WASM `sql.js` / Node SQLite)
+  reading/writing a portable database file stored alongside the executable (`./data/pulpopipes.db`).
+- `electron/migrations/`: Forward-only versioned SQL migrations tracked in `schema_migrations` table
+  (no ad-hoc runtime DDL outside versioned migrations).
 
-Additional non-negotiable backend constraints:
-- No source module longer than 600 lines; no hidden import-time initialization (config loading,
-  connections, or background tasks on module import).
-- Explicit lifespan ownership with clean shutdown and partial-startup rollback; app factory MUST
-  allow dependency overrides in tests.
-- No blocking I/O or heavy CPU work inside the async event loop; explicit timeouts on every
-  external call (DB, AD/LDAP, SMTP, LLM).
-- Mandatory `/health` (liveness) and `/ready` (readiness of DB and required dependencies) endpoints.
-- Database schema changes ONLY via forward Alembic migrations (`create_all` and runtime DDL in
-  application code are forbidden). DB columns and DTO fields MUST use English `snake_case` without
-  renaming across layers.
+For future **Corporate Multi-User Server Deployment** (Stages V1/V2 server mode), the project retains
+compatibility with Corporate Development Standard V2 (`Python + Litestar + Pydantic v2 + SQLAlchemy 2
++ Alembic + PostgreSQL 15+ + Docker Compose`), sharing the identical domain model, calculation formulas,
+Excel parsing rules, and React/FSD frontend.
+
+Additional non-negotiable architecture constraints:
+- No source module longer than 600 lines; no hidden import-time side effects.
+- Clean startup/shutdown lifecycle with DB flush/close on quit; test factories MUST allow in-memory
+  SQLite DB injection in unit/integration tests.
+- Heavy Excel parsing and bulk recalculations MUST NOT freeze the Electron UI (progress events or
+  worker/async chunking).
+- DB columns and IPC DTO fields MUST use English `snake_case` consistently across layers.
 
 ### IV. Frontend Architecture & SVS UI Kit Discipline
 
@@ -90,14 +92,17 @@ Secrets, tokens, passwords, internal service URLs, usernames, and PII MUST NEVER
 source code, README, tests, logs, API responses, URLs, or frontend bundles. `.env` MUST stay
 gitignored; `.env.example` with documented placeholders is mandatory.
 
-Authentication uses JWT (short-lived access + refresh tokens) with RBAC (`view`, `editor`, `admin`),
-implemented with a local dev/break-glass provider and a pluggable **AD/LDAP** adapter per `F-1.md`.
-Server-side authorization MUST guard every protected endpoint and operation; frontend role checks
-are UX-only. All external inputs (HTTP payloads, Excel files ≤ 100 MB, URLs, `localStorage`) MUST
-be validated at runtime. TLS certificate verification MUST NOT be disabled (`verify=False`
-forbidden); SQL string concatenation is forbidden; XSS-safe JSX rendering is mandatory (no
-unsanitized `dangerouslySetInnerHTML`, no `javascript:`/`data:` URLs). Frontend MUST distinguish
-`401`, `403`, and network errors cleanly and wipe only app-scoped state on logout.
+Authentication and RBAC (`view`, `editor`, `admin`) MUST be enforced cleanly in the service layer:
+- In the **Portable Electron MVP** profile, the app launches directly into the workspace without a
+  blocking password gate (defaulting to the active local profile persisted in SQLite), while full
+  role/user switching (`Администратор`, `Редактор`, `Просмотр`), local accounts management, and
+  AD/LDAP group mapping configuration live in the «Роли и доступ» module.
+- In the **Server Profile** (when deployed on-premise), JWT + pluggable AD/LDAP authentication guards
+  every HTTP endpoint.
+All external inputs (IPC payloads, Excel files ≤ 100 MB, URLs, persisted state) MUST be validated at
+runtime (Zod). SQL string concatenation is forbidden (parameterized queries only); XSS-safe JSX
+rendering is mandatory (no unsanitized `dangerouslySetInnerHTML`, no `javascript:`/`data:` URLs);
+Electron renderer MUST keep `contextIsolation: true` and `nodeIntegration: false`.
 
 ### VI. Observability, Error Handling & Test-First Quality Gates
 
@@ -112,10 +117,11 @@ User-facing UI text, reports, Excel exports, docstrings (reST), comments, and `R
 in Russian (UI date format `DD.MM.YYYY`); code identifiers, DB columns, and logs MUST be in English.
 
 Testing gates:
-- Backend unit test coverage MUST be ≥ 80% (`pytest-cov`); unit tests MUST be isolated from network
-  and database and mirror `src/` under `tests/unit/`.
-- Integration and contract tests MUST cover all error/edge cases `E-1…E-25` and acceptance criteria
-  `A-1…A-23h` using representative Excel fixtures.
+- Core domain (calculation engine `FR-7 + CR-1…CR-6` and Excel parser `FR-6`) unit test coverage MUST
+  be ≥ 80% (`vitest --coverage`); unit tests MUST be isolated from filesystem/UI and cover all
+  reference scenarios `A-7…A-23h` and edge cases `E-1…E-25`.
+- Integration tests MUST verify SQLite migrations, IPC service operations, manual edits (`CR-3`),
+  drag-and-drop transfers (`FR-008`), and real Excel fixture ingestion (`замеры пульповодов`).
 - Every production bug fix MUST include a regression test.
 
 ### VII. Phased Delivery & Reproducible Containerization
@@ -141,12 +147,13 @@ AD/LDAP, SMTP, and local LLM services.
 
 ## Technology Stack & Standards Matrix
 
-| Layer | Standard Choice | Mandatory Tooling / Constraints |
+| Layer | Standard Choice (MVP Portable Electron) | Mandatory Tooling / Constraints |
 |---|---|---|
-| Backend | Python 3.12+ (or matching `.python-version`), Litestar, Pydantic v2, dishka, SQLAlchemy 2 (async), asyncpg/psycopg, Alembic, uvicorn, loguru, openpyxl, ldap3, PyJWT, APScheduler | `uv` + `uv.lock`, `ruff format --check`, `ruff check` (line length ≤ 120), `mypy --strict`, `pytest` + `pytest-cov` (≥ 80%), `gitleaks`, `pip-audit` |
-| Frontend | React 18+, TypeScript (strict), Vite, `svs-react-ui@13.5.0` (vendored `.tgz`), ECharts (polar & bar charts) | FSD v2.1 (pages first), SVS UI Kit MCP (`review_ui_kit_usage` + `get_visual_qa_checklist`), ESLint/TypeScript strict checks, no TS `enum` |
-| Database | PostgreSQL 15+ | Alembic-only migrations, JSONB for raw attributes/reports, materialized `pipe_status` & per-point rate cache |
-| Containers | Docker Compose (`api`, `frontend`/nginx, `db`, `scheduler`, optional `llm`) | Non-root user, `--no-dev`, `.dockerignore` excluding `.venv`/`.env`/`.git`, reproducible lockfiles |
+| Desktop Runtime & Packaging | **Electron 34+**, `electron-builder` (`portable` Windows `.exe` + unpacked portable folder) | `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, zero external runtime deps, portable `./data/` folder next to executable |
+| Main Process & Data Engine | **TypeScript (strict)**, **Zod** (IPC validation), **ExcelJS / xlsx** (shop-floor `.xlsx` parser), isolated pure TS Calculation Core (`FR-7 + CR-1…CR-6`) | No TS `enum`, modules ≤ 600 lines, parameterized SQL only, `vitest` + coverage ≥ 80% on core & parser |
+| Embedded Database | **SQLite** (portable local DB file `./data/pulpopipes.db` with WAL mode & foreign keys ON) | Forward-only versioned SQL migrations (`schema_migrations`), JSON columns for raw attributes/reports, materialized `pipe_status` cache |
+| Frontend (Renderer) | **React 18+**, **TypeScript (strict)**, **Vite**, **`svs-react-ui@13.5.0`** (vendored `.tgz`), SVG/ECharts | FSD v2.1 (pages first), SVS UI Kit MCP (`review_ui_kit_usage` + `get_visual_qa_checklist`), strict `tsc --noEmit`, no TS `enum` |
+| Future Server Profile (V1/V2 optional) | Python 3.12+, Litestar, SQLAlchemy 2, Alembic, PostgreSQL 15+, Docker Compose | Shares domain specification, DB schema semantics, and React FSD UI |
 
 ## Development Workflow & Quality Gates
 
@@ -177,4 +184,4 @@ MUST verify compliance with these principles.
   governance/principle changes, `MINOR` for new principles or material expansions, `PATCH` for
   clarifications) and MUST update `Last Amended` and include a Sync Impact Report during review.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-10 | **Last Amended**: 2026-12-10
+**Version**: 1.1.0 | **Ratified**: 2026-12-10 | **Last Amended**: 2026-12-10 (Added Electron Portable Desktop MVP profile with embedded SQLite and passwordless immediate launch with in-app role/user switching)

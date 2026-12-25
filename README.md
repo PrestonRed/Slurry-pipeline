@@ -51,10 +51,14 @@ npm --prefix app run dev
 npm --prefix app run dist:portable
 ```
 
-## Подход к разработке (SDD / Spec Kit)
+## Подход к разработке (SDD / Spec Kit) и регламент веток Git
 
 Проект разработан по методологии **Spec-Driven Development** с использованием **GitHub Spec Kit**:
-- Конституция проекта: `.specify/memory/constitution.md` (`v1.2.0`)
+- Конституция проекта: `.specify/memory/constitution.md` (`v1.3.0`)
 - Спецификация MVP v1: `specs/001-mvp-wear-control/`
 - Спецификация доработок v2: `specs/002-customer-feedback-v1/` (`spec.md`, `plan.md`, `research.md`, `data-model.md`, `contracts/ipc-api.md`, `contracts/excel-template-v2.md`, `tasks.md`, `quickstart.md`)
 - Утверждённый HTML-прототип v2 с подсветкой разницы: `specs/002-customer-feedback-v1/prototypes/v2-customer-feedback-prototype.html`
+
+### Обязательный регламент работы с ветками Git
+- **Каждая новая разработка ведётся в отдельной ветке**, созданной от `master` (`NNN-feature-name`, `feat/<slug>`, `fix/<slug>`, `docs/<slug>`). Прямые коммиты в `master` запрещены.
+- **Слияние в `master` и отправка `master` в GitHub** выполняются **строго после явного разрешения владельца проекта** (правило закреплено в `.specify/memory/constitution.md` v1.3.0 и `.agents/rules/git-branching.md`).

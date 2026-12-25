@@ -33,7 +33,7 @@ npm --prefix app run dist:portable
 2. Open **«Матрица состояния»**:
    - Confirm exactly 5 KPI cards: **Требуется замена** (+ аварийных), **Требуется разворот**, **Эксплуатация** (+ замены/развороты в ближайшие X мес.), **Вероятность ошибки замеров** (+ отрицательная динамика), **Замеры в текущем году** (`%` и `X из Y` по измеряемым без бандажей).
    - Confirm card and tab **«По истории замеров»** are gone.
-   - Confirm 24-month grouped bar chart (**Разворот** / **Замена**) renders 24 months starting from current month with overdue pipes counted in M0.
+   - Confirm collapsible 24-month grouped bar chart (**Разворот** / **Замена**) renders with crisp native UI typography (no oversized SVG fonts), collapses/expands via «Скрыть график» / «Показать график», highlights series on legend interaction, shows hover popovers, and **clicking any month filters the Matrix table below** to pipes due in that month (M0 includes overdue).
 
 ### Scenario B: Simplified Matrix, Numeric Order & Due Date Inheritance (`US2`, `SC-002`)
 1. On **«Матрица состояния»**, verify **no** «Действия» column, **no** «Добавить объект» button, and **no** «Сортировка: по критичности» selector.
@@ -48,7 +48,7 @@ npm --prefix app run dist:portable
 4. Open **«Атрибуты»** tab inside Passport (no popup modal) → edit length/flags/coordinates/«История замен и разворотов (М / Р)» → save → verify immediate recalculation.
 
 ### Scenario D: Excel Import Hardening, Skipped Export, Rollback & Template (`US4`, `SC-004`)
-1. On **«Загрузка Excel»**, click **«Скачать шаблон Excel»** → save `.xlsx` → re-import it → confirm `0` skipped rows.
+1. On **«Загрузка Excel»**, open **«Структура шаблона v2»** preview (Sheet 1 `Инструкция`, Sheet 2 `ПВ 1`), click **«Скачать шаблон Excel (v2)»** → save `.xlsx` → re-import it in default `strict_v2` mode → confirm `0` skipped rows and Sheet 1 `Инструкция` skipped cleanly.
 2. Import a shop-floor file with multiple bandages, non-merged dates, `22г.`/`23г.` repair columns, and `> 20` malformed rows:
    - Verify all valid pipes load (not collapsed to bandages) and bandages are numbered `Бандаж №1, №2…`.
    - Verify skipped rows table paginates all rows and **«Выгрузить пропущенные строки»** exports the full list.

@@ -38,10 +38,12 @@ import {
 import { DiffBox, DiffPill } from './DiffBadge'
 import { ForecastChart24m } from './ForecastChart24m'
 import {
+  buildForecast24m,
   CHANGES_CATALOG,
-  FORECAST_24M,
+  formatMonthFullRu,
   INITIAL_PIPES,
   INITIAL_THRESHOLDS,
+  pipeMatchesForecastMonth,
   TODAY_RU,
   type MockPipe,
   type PipeStatusCode,
@@ -126,6 +128,8 @@ export const V2PrototypeApp: React.FC = () => {
   const [pipes, setPipes] = useState<MockPipe[]>(INITIAL_PIPES)
   const [thresholds, setThresholds] = useState<ThresholdGroup[]>(INITIAL_THRESHOLDS)
   const [filter, setFilter] = useState<MatrixFilterKey>('all')
+  const [selectedMonth, setSelectedMonth] = useState<string | null>(null)
+  const [selectedMonthAction, setSelectedMonthAction] = useState<'replace' | 'turn' | null>(null)
   const [search, setSearch] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(['pv:ПВ 1', 'ln:ПВ 1|Линия 1', 'pk:ПВ 1|Линия 1|ПК 0 (Стена ПНС)', 'pk:ПВ 1|Линия 1|ПК 1']),
@@ -143,6 +147,31 @@ export const V2PrototypeApp: React.FC = () => {
         return { ...p, is_emergency: isEmergency }
       })
   }, [pipes, thresholds])
+
+  const forecastData = useMemo(() => buildForecast24m(matrixPipes), [matrixPipes])
+
+  const handleSelectForecastMonth = (
+    monthKey: string | null,
+    action: 'replace' | 'turn' | null = null,
+  ) => {
+    setSelectedMonth(monthKey)
+    setSelectedMonthAction(monthKey ? action : null)
+    if (monthKey) {
+      setFilter('all')
+      const matching = matrixPipes.filter((p) =>
+        pipeMatchesForecastMonth(p, monthKey, action ?? null),
+      )
+      setExpanded((prev) => {
+        const next = new Set(prev)
+        for (const p of matching) {
+          next.add(`pv:${p.pipeline}`)
+          next.add(`ln:${p.pipeline}|${p.line}`)
+          next.add(`pk:${p.pipeline}|${p.line}|${p.picket}`)
+        }
+        return next
+      })
+    }
+  }
 
   const kpi = useMemo(() => {
     const measurable = matrixPipes.filter((p) => p.is_measurable)
@@ -179,13 +208,16 @@ export const V2PrototypeApp: React.FC = () => {
       if (filter === 'coverage_missing' && (!p.is_measurable || p.last_measured_at?.startsWith('2026-'))) {
         return false
       }
+      if (selectedMonth && !pipeMatchesForecastMonth(p, selectedMonth, selectedMonthAction)) {
+        return false
+      }
       if (q) {
         const hay = `${p.pipeline} ${p.line} ${p.picket} ${p.label} ${p.recommendation}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
     })
-  }, [matrixPipes, filter, search])
+  }, [matrixPipes, filter, selectedMonth, selectedMonthAction, search])
 
   const toggleExpand = (id: string) => {
     setExpanded((prev) => {
@@ -836,12 +868,17 @@ export const V2PrototypeApp: React.FC = () => {
                   <DiffBox
                     show={showDiff}
                     kind="added"
-                    badgeLabel="Новая диаграмма 24 мес."
+                    badgeLabel="Интерактивный график 24 мес. (сворачиваемый)"
                     refCode="п. 2"
                     was="Диаграмма прогноза отсутствовала в v1."
-                    now="Помесячный прогноз на 24 мес. вперёд: два столбца («Разворот» и «Замена») в каждом месяце; просроченные в 1-м месяце."
+                    now="Сворачиваемый блок; нативная типографика UI; hover-детализация и интерактивная легенда; клик по месяцу фильтрует таблицу ниже."
                   >
-                    <ForecastChart24m data={FORECAST_24M} isDark={isDark} />
+                    <ForecastChart24m
+                      data={forecastData}
+                      selectedMonth={selectedMonth}
+                      selectedAction={selectedMonthAction}
+                      onSelectMonth={handleSelectForecastMonth}
+                    />
                   </DiffBox>
 
                   {/* 3. SIMPLIFIED MATRIX TABLE */}
@@ -918,6 +955,42 @@ export const V2PrototypeApp: React.FC = () => {
                         </div>
                       </div>
 
+                      {selectedMonth ? (
+                        <InlineMessage
+                          status="info"
+                          type="colorful"
+                          closable
+                          onClose={() => handleSelectForecastMonth(null)}
+                          text={
+                            <span>
+                              <b>
+                                Фильтр по графику: {formatMonthFullRu(selectedMonth)}
+                                {selectedMonthAction === 'turn'
+                                  ? ' · только разворот'
+                                  : selectedMonthAction === 'replace'
+                                    ? ' · только замена'
+                                    : ''}
+                              </b>{' '}
+                              (найдено труб: {filteredPipes.length}).{' '}
+                              {selectedMonth === '2026-12'
+                                ? 'Первый месяц включает также просроченные объекты со сроком ТОиР ранее декабря 2026.'
+                                : 'Показаны трубы, плановый срок ТОиР которых попадает в выбранный месяц.'}
+                            </span>
+                          }
+                          afterContent={
+                            <Button
+                              htmlType="button"
+                              styleType="text"
+                              size="s"
+                              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                              onClick={() => handleSelectForecastMonth(null)}
+                            >
+                              Сбросить месяц
+                            </Button>
+                          }
+                        />
+                      ) : null}
+
                       {flatRows.length === 0 ? (
                         <EmptyContent
                           title="По выбранным условиям трубы не найдены"
@@ -929,6 +1002,8 @@ export const V2PrototypeApp: React.FC = () => {
                               size="m"
                               onClick={() => {
                                 setFilter('all')
+                                setSelectedMonth(null)
+                                setSelectedMonthAction(null)
                                 setSearch('')
                               }}
                             >

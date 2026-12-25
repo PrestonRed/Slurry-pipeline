@@ -10,10 +10,11 @@ import {
   Steps,
   Switch,
   Table,
+  Tabs,
   Tag,
   Typography,
 } from 'svs-react-ui'
-import type { TableColProps } from 'svs-react-ui'
+import type { TabItem, TableColProps } from 'svs-react-ui'
 import { CheckIconM, DeleteIconM, PlusIconM, UploadIconM } from 'svs-react-ui/icons'
 import { DiffBox, DiffPill } from './DiffBadge'
 import {
@@ -21,10 +22,15 @@ import {
   INITIAL_SECTORS,
   INITIAL_UPLOAD_LOGS,
   MOCK_SKIPPED_ROWS,
+  TEMPLATE_V2_COLUMNS,
+  TEMPLATE_V2_RULES,
+  TEMPLATE_V2_SAMPLE_ROWS,
   type MockPipe,
   type PipelineWearRate,
   type SectorItem,
   type SkippedRowMock,
+  type TemplateColumnSpec,
+  type TemplateSampleRow,
   type ThresholdGroup,
   type UploadLogMock,
 } from './mockData'
@@ -40,7 +46,33 @@ export const ExcelUploadView: React.FC<{ showDiff: boolean; isDark: boolean }> =
   const [page, setPage] = useState(1)
   const pageSize = 10
   const [deleteTarget, setDeleteTarget] = useState<UploadLogMock | null>(null)
+  const [templateOpen, setTemplateOpen] = useState(false)
+  const [templateTab, setTemplateTab] = useState<'sheet1' | 'sheet2'>('sheet1')
+  const [importMode, setImportMode] = useState<'strict_v2' | 'legacy_compat'>('strict_v2')
   const [toast, setToast] = useState('')
+
+  const tplCols: TableColProps<TemplateColumnSpec>[] = [
+    { name: 'col', title: 'Кол.', width: 56, render: (v) => <b>{String(v)}</b> },
+    { name: 'header', title: 'Точный заголовок (стр. 1)', width: 195 },
+    { name: 'required', title: 'Обяз.', width: 65 },
+    { name: 'format', title: 'Формат / валидация', width: 185 },
+    { name: 'example', title: 'Пример значения' },
+  ]
+
+  const sampleCols: TableColProps<TemplateSampleRow>[] = [
+    { name: 'line', title: 'A: Линия', width: 72 },
+    { name: 'picket', title: 'B: Пикет', width: 115 },
+    { name: 'pipe', title: 'C: Труба', width: 92 },
+    { name: 'obj_type', title: 'D: Тип объекта', width: 105 },
+    { name: 'group', title: 'E: Группа', width: 74 },
+    { name: 'length_m', title: 'F: Длина, м', width: 82 },
+    { name: 'date', title: 'G: Дата замера', width: 105 },
+    { name: 'history', title: 'J: История замен и разв.', width: 155 },
+    { name: 't1', title: 'L: Т. 1', width: 64 },
+    { name: 't2', title: 'M: Т. 2', width: 64 },
+    { name: 't3', title: 'N: Т. 3', width: 64 },
+    { name: 't4', title: 'O: Т. 4', width: 64 },
+  ]
 
   const totalSkipped = MOCK_SKIPPED_ROWS.length
   const totalPages = Math.ceil(totalSkipped / pageSize)
@@ -115,22 +147,35 @@ export const ExcelUploadView: React.FC<{ showDiff: boolean; isDark: boolean }> =
           <DiffBox
             show={showDiff}
             kind="added"
-            badgeLabel="Шаблон 2027"
-            refCode="Звонок 11:50"
-            was="Шаблон Excel отсутствовал в приложении."
-            now="Выгрузка эталонного шаблона .xlsx для подрядчиков с примером и листом-инструкцией."
+            badgeLabel="Строгий шаблон v2 (Лист 1 Инструкция)"
+            refCode="Звонок + п. 5b"
+            was="Единого строгого формата не было; разбор строился на хрупких эвристиках."
+            now="Строгий шаблон v2: Лист 1 — «Инструкция» с правилами, со 2-го листа — данные (A..K + Т.1..Т.N, без merge-ячеек). Можно посмотреть и скачать."
           >
-            <Button
-              htmlType="button"
-              styleType="secondary"
-              size="m"
-              beforeContent={<UploadIconM />}
-              onClick={() =>
-                setToast('Сформирован стандартный шаблон «Шаблон_замеров_пульповодов_2027.xlsx» (лист ПВ 1 + Инструкция).')
-              }
-            >
-              Скачать шаблон Excel
-            </Button>
+            <div className="toolbar-group" style={{ gap: 8, padding: 4 }}>
+              <Button
+                htmlType="button"
+                styleType="secondary"
+                size="m"
+                onClick={() => {
+                  setTemplateTab('sheet1')
+                  setTemplateOpen(true)
+                }}
+              >
+                Структура шаблона (Лист 1 / Лист 2)
+              </Button>
+              <Button
+                htmlType="button"
+                styleType="primary"
+                size="m"
+                beforeContent={<UploadIconM />}
+                onClick={() =>
+                  setToast('Скачан эталонный «Шаблон_замеров_пульповодов_v2.xlsx» (Лист 1: «Инструкция», Лист 2: «ПВ 1» с выпадающими списками).')
+                }
+              >
+                Скачать шаблон Excel (v2)
+              </Button>
+            </div>
           </DiffBox>
         </div>
 
@@ -138,12 +183,28 @@ export const ExcelUploadView: React.FC<{ showDiff: boolean; isDark: boolean }> =
 
         <div className="toolbar-row">
           <div className="toolbar-group">
+            <Selector
+              size="m"
+              width={430}
+              value={importMode}
+              items={[
+                { label: 'Строгий шаблон v2 (2027+, рекомендуется)', value: 'strict_v2' },
+                { label: 'Архивный цеховой формат (2022–2026)', value: 'legacy_compat' },
+              ]}
+              onChange={(v) => setImportMode(String(v) as 'strict_v2' | 'legacy_compat')}
+            />
             <Button
               htmlType="button"
               styleType="primary"
               size="m"
               beforeContent={<UploadIconM />}
-              onClick={() => setToast('Имитация импорта завершена: 1105 валидных строк загружено без схлопывания в бандажи.')}
+              onClick={() =>
+                setToast(
+                  importMode === 'strict_v2'
+                    ? 'Строгий импорт v2: Лист 1 «Инструкция» пропущен штатно, Лист 2 «ПВ 1» загружен детерминированно (0 ошибок).'
+                    : 'Архивный импорт: 1105 валидных строк загружено, 154 бандажа пронумерованы (Бандаж №1, №2…).',
+                )
+              }
             >
               Выбрать и загрузить .xlsx
             </Button>
@@ -154,10 +215,10 @@ export const ExcelUploadView: React.FC<{ showDiff: boolean; isDark: boolean }> =
           <DiffPill
             show={showDiff}
             kind="changed"
-            label="Фикс парсера"
+            label="2 режима импорта"
             refCode="п. 5b"
-            was="Загружалось 263 из 1150 строк, в матрице оставался 1 бандаж на пикет."
-            now="Приоритет столбца «Дата», наследование дат блока, предупреждение по длине, нумерация «Бандаж №1, №2…»."
+            was="Один эвристический парсер (887 пропусков на «Пульповод 1.xlsx»)."
+            now="Строгий детерминированный режим v2 по умолчанию + режим совместимости для архивов 2022–2026."
           />
         </div>
 
@@ -257,12 +318,130 @@ export const ExcelUploadView: React.FC<{ showDiff: boolean; isDark: boolean }> =
       </DiffBox>
 
       <Modal
+        open={templateOpen}
+        onClose={() => setTemplateOpen(false)}
+        title="Структура строгого шаблона Excel v2 (Шаблон_замеров_пульповодов_v2.xlsx)"
+        width={920}
+        style={{
+          background: isDark ? '#161c2c' : '#ffffff',
+          color: isDark ? '#e2e8f0' : '#0f172a',
+          borderRadius: 10,
+          boxShadow: '0 20px 50px rgba(15, 23, 42, 0.32)',
+        }}
+        wrapperStyle={{ background: 'rgba(15, 23, 42, 0.52)' }}
+        footer={
+          <div className="toolbar-row" style={{ width: '100%' }}>
+            <Typography
+              styleType="caption-1"
+              style={{ color: isDark ? '#cbd5e1' : '#475569' }}
+            >
+              Маркер версии: <b>TEMPLATE_VERSION=2.0</b> · Лист 1 «Инструкция» пропускается парсером автоматически
+            </Typography>
+            <div className="toolbar-group">
+              <Button htmlType="button" styleType="secondary" size="m" onClick={() => setTemplateOpen(false)}>
+                Закрыть
+              </Button>
+              <Button
+                htmlType="button"
+                styleType="primary"
+                size="m"
+                beforeContent={<UploadIconM />}
+                onClick={() => {
+                  setTemplateOpen(false)
+                  setToast('Скачан эталонный «Шаблон_замеров_пульповодов_v2.xlsx» (Лист 1: «Инструкция», Лист 2: «ПВ 1»).')
+                }}
+              >
+                Скачать шаблон .xlsx
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        <div className="field-stack" style={{ gap: 12 }}>
+          <Tabs
+            activeKey={templateTab}
+            onChange={(k) => setTemplateTab(String(k) as 'sheet1' | 'sheet2')}
+            size="s"
+            items={
+              [
+                { key: 'sheet1', label: 'Лист 1: «Инструкция» (обязательно первый)' },
+                { key: 'sheet2', label: 'Лист 2+: «ПВ 1» (пример листа данных)' },
+              ] satisfies TabItem[]
+            }
+          />
+
+          {templateTab === 'sheet1' ? (
+            <div className="field-stack" style={{ gap: 10 }}>
+              <div
+                className="tpl-sheet-box field-stack"
+                style={{
+                  gap: 6,
+                  background: isDark ? '#1e273a' : undefined,
+                  borderColor: isDark ? '#334155' : undefined,
+                  color: isDark ? '#e2e8f0' : undefined,
+                }}
+              >
+                <Typography
+                  styleType="subtitle-2"
+                  weight="bold"
+                  style={{ color: isDark ? '#f1f5f9' : undefined }}
+                >
+                  6 обязательных правил заполнения для подрядчиков (размещены на Листе 1)
+                </Typography>
+                {TEMPLATE_V2_RULES.map((rule, i) => (
+                  <Typography
+                    key={i}
+                    styleType="caption-1"
+                    style={{ color: isDark ? '#cbd5e1' : '#334155' }}
+                  >
+                    {i + 1}. {rule}
+                  </Typography>
+                ))}
+              </div>
+              <div className="table-scroll-x">
+                <Table<TemplateColumnSpec>
+                  cols={tplCols}
+                  data={TEMPLATE_V2_COLUMNS}
+                  keyName="col"
+                  hiddenHeader
+                  hiddenFooter
+                  size="s"
+                  width="100%"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="field-stack" style={{ gap: 10 }}>
+              <InlineMessage
+                status="info"
+                type="colorful"
+                closable={false}
+                text="Начиная с Листа 2: каждый лист соответствует одному пульповоду (имя вкладки = имя ПВ). В колонках D и E настроены выпадающие списки Excel, объединение ячеек запрещено."
+              />
+              <div className="table-scroll-x">
+                <Table<TemplateSampleRow>
+                  cols={sampleCols}
+                  data={TEMPLATE_V2_SAMPLE_ROWS}
+                  keyName="key"
+                  hiddenHeader
+                  hiddenFooter
+                  size="s"
+                  width="100%"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
         title={`Удалить загрузку «${deleteTarget?.file_name ?? ''}»?`}
         width={540}
         style={{
           background: isDark ? '#161c2c' : '#ffffff',
+          color: isDark ? '#e2e8f0' : '#0f172a',
           borderRadius: 10,
           boxShadow: '0 20px 50px rgba(15, 23, 42, 0.32)',
         }}

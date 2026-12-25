@@ -60,7 +60,8 @@ specs/002-customer-feedback-v1/
 ├── data-model.md            # Phase 1 SQLite schema delta (migration 003_feedback_v1.sql)
 ├── quickstart.md            # Phase 1 E2E verification scenarios & quality gates
 ├── contracts/
-│   └── ipc-api.md           # Phase 1 updated & new Electron IPC contracts
+│   ├── ipc-api.md               # Phase 1 updated & new Electron IPC contracts
+│   └── excel-template-v2.md     # Phase 1 strict deterministic Excel template v2 contract (Sheet 1 Инструкция, Sheet 2+ data)
 ├── checklists/
 │   └── requirements.md      # Spec quality checklist (16/16 PASS)
 ├── prototypes/

@@ -43,6 +43,7 @@ export interface MockPipe {
   has_negative_dynamics: boolean
   deviation_summary: string
   approaching_action: 'replace' | 'turn' | null
+  next_action_code: 'replace' | 'turn' | null
   due_date: string // ММ.ГГГГ or —
   due_date_iso: string | null // YYYY-MM-01
   remaining_months: number | null
@@ -205,6 +206,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: false,
     deviation_summary: 'Т.4: Δ −1.9 мм (износ быстрее прогноза)',
     approaching_action: null,
+    next_action_code: 'replace',
     due_date: '08.2026',
     due_date_iso: '2026-08-01',
     remaining_months: 0,
@@ -269,6 +271,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: true,
     deviation_summary: 'Т.6: последний замер 10.4 мм > пред. 9.1 мм (отриц. динамика)',
     approaching_action: null,
+    next_action_code: 'turn',
     due_date: '12.2026',
     due_date_iso: '2026-12-01',
     remaining_months: 3,
@@ -322,6 +325,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: false,
     deviation_summary: '',
     approaching_action: 'turn',
+    next_action_code: 'turn',
     due_date: '04.2027',
     due_date_iso: '2027-04-01',
     remaining_months: 4,
@@ -375,6 +379,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: false,
     deviation_summary: '',
     approaching_action: 'replace',
+    next_action_code: 'replace',
     due_date: '05.2027',
     due_date_iso: '2027-05-01',
     remaining_months: 5,
@@ -428,6 +433,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: false,
     deviation_summary: '',
     approaching_action: null,
+    next_action_code: null,
     due_date: '—',
     due_date_iso: null,
     remaining_months: null,
@@ -464,6 +470,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: false,
     deviation_summary: '',
     approaching_action: null,
+    next_action_code: null,
     due_date: '—',
     due_date_iso: null,
     remaining_months: null,
@@ -500,6 +507,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: false,
     deviation_summary: '',
     approaching_action: null,
+    next_action_code: 'replace',
     due_date: '11.2026',
     due_date_iso: '2026-11-01',
     remaining_months: 0,
@@ -553,6 +561,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: false,
     deviation_summary: '',
     approaching_action: 'replace',
+    next_action_code: 'replace',
     due_date: '06.2027',
     due_date_iso: '2027-06-01',
     remaining_months: 6,
@@ -589,6 +598,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: false,
     deviation_summary: '',
     approaching_action: null,
+    next_action_code: 'turn',
     due_date: '09.2028',
     due_date_iso: '2028-09-01',
     remaining_months: 21,
@@ -642,6 +652,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: false,
     deviation_summary: '',
     approaching_action: null,
+    next_action_code: 'turn',
     due_date: '12.2026',
     due_date_iso: '2026-12-01',
     remaining_months: 4,
@@ -695,6 +706,7 @@ export const INITIAL_PIPES: MockPipe[] = [
     has_negative_dynamics: true,
     deviation_summary: 'Т.2: последний замер 11.6 мм > пред. 10.9 мм',
     approaching_action: null,
+    next_action_code: 'turn',
     due_date: '11.2027',
     due_date_iso: '2027-11-01',
     remaining_months: 11,
@@ -725,27 +737,449 @@ export const INITIAL_PIPES: MockPipe[] = [
       },
     ],
   },
+  // Extra pipes distributed across 2027-2028 so clicking chart bars shows real filtered pipes
+  {
+    id: 112,
+    pipeline: 'ПВ 1',
+    line: 'Линия 1',
+    picket: 'ПК 2',
+    label: '1,2,2',
+    length_m: 11.0,
+    latitude: '64.64405',
+    longitude: '030.74243',
+    group_code: 'К-1',
+    is_corner: false,
+    is_crossing: false,
+    is_bandage: false,
+    is_measurable: true,
+    custom_period_months: null,
+    repairs: ['2022 М'],
+    status_code: 'operate',
+    recommendation: 'Продолжить эксплуатацию',
+    is_emergency: false,
+    has_deviation: false,
+    has_negative_dynamics: false,
+    deviation_summary: '',
+    approaching_action: 'turn',
+    next_action_code: 'turn',
+    due_date: '02.2027',
+    due_date_iso: '2027-02-01',
+    remaining_months: 2,
+    last_measured_at: '2026-10-12',
+    last_measured_min_mm: 6.7,
+    projected_min_mm: 6.32,
+    limiting_point_index: 3,
+    limiting_point_rate: 1.9,
+    calc_mode_label: 'По нормативу',
+    turn_aligned: false,
+    projected_points: buildPoints(
+      [10.2, 8.5, 6.7, 7.4, 10.1, 8.8, 7.6, 9.8],
+      [0.6, 1.4, 1.9, 1.4, 0.6, 1.3, 1.6, 1.0],
+      2.4,
+      [10.8, 9.9, 8.6, 8.8, 10.7, 10.1, 9.2, 10.8],
+    ),
+    measurements: [
+      {
+        id: 1010,
+        measured_at: '2026-10-12',
+        source: 'import',
+        points: [10.2, 8.5, 6.7, 7.4, 10.1, 8.8, 7.6, 9.8].map((v, idx) => ({
+          point_index: idx + 1,
+          angle_deg: Number((idx * 45 + 22.5).toFixed(1)),
+          thickness_mm: v,
+          rate_mm_per_year: [0.6, 1.4, 1.9, 1.4, 0.6, 1.3, 1.6, 1.0][idx],
+        })),
+      },
+    ],
+  },
+  {
+    id: 113,
+    pipeline: 'ПВ 2 распределительный',
+    line: 'Линия 1',
+    picket: 'ПК 10',
+    label: '2,10,5',
+    length_m: 11.2,
+    latitude: '64.64105',
+    longitude: '030.74525',
+    group_code: 'К-2',
+    is_corner: false,
+    is_crossing: false,
+    is_bandage: false,
+    is_measurable: true,
+    custom_period_months: null,
+    repairs: ['2020 М', '04.24 Р'],
+    status_code: 'operate',
+    recommendation: 'Продолжить эксплуатацию',
+    is_emergency: false,
+    has_deviation: false,
+    has_negative_dynamics: false,
+    deviation_summary: '',
+    approaching_action: 'replace',
+    next_action_code: 'replace',
+    due_date: '04.2027',
+    due_date_iso: '2027-04-01',
+    remaining_months: 4,
+    last_measured_at: '2026-11-10',
+    last_measured_min_mm: 4.9,
+    projected_min_mm: 4.66,
+    limiting_point_index: 3,
+    limiting_point_rate: 1.95,
+    calc_mode_label: 'По нормативу',
+    turn_aligned: false,
+    projected_points: buildPoints(
+      [9.4, 7.6, 4.9, 6.2, 9.1, 7.8, 6.4, 9.0],
+      [0.6, 1.3, 1.95, 1.3, 0.6, 1.2, 1.5, 0.9],
+      1.5,
+      [10.0, 8.9, 6.8, 7.5, 9.7, 9.0, 7.9, 9.9],
+    ),
+    measurements: [
+      {
+        id: 1011,
+        measured_at: '2026-11-10',
+        source: 'import',
+        points: [9.4, 7.6, 4.9, 6.2, 9.1, 7.8, 6.4, 9.0].map((v, idx) => ({
+          point_index: idx + 1,
+          angle_deg: Number((idx * 45 + 22.5).toFixed(1)),
+          thickness_mm: v,
+          rate_mm_per_year: [0.6, 1.3, 1.95, 1.3, 0.6, 1.2, 1.5, 0.9][idx],
+        })),
+      },
+    ],
+  },
+  {
+    id: 114,
+    pipeline: 'ПВ 2 распределительный',
+    line: 'Линия 1',
+    picket: 'ПК 10',
+    label: '2,10,6',
+    length_m: 10.9,
+    latitude: '64.64090',
+    longitude: '030.74540',
+    group_code: 'К-2',
+    is_corner: true,
+    is_crossing: false,
+    is_bandage: false,
+    is_measurable: true,
+    custom_period_months: null,
+    repairs: ['2022 М'],
+    status_code: 'operate',
+    recommendation: 'Продолжить эксплуатацию',
+    is_emergency: false,
+    has_deviation: false,
+    has_negative_dynamics: false,
+    deviation_summary: '',
+    approaching_action: null,
+    next_action_code: 'turn',
+    due_date: '08.2027',
+    due_date_iso: '2027-08-01',
+    remaining_months: 8,
+    last_measured_at: '2026-11-10',
+    last_measured_min_mm: 6.5,
+    projected_min_mm: 6.22,
+    limiting_point_index: 3,
+    limiting_point_rate: 1.85,
+    calc_mode_label: 'По нормативу (Угловая ×1.4)',
+    turn_aligned: false,
+    projected_points: buildPoints(
+      [10.8, 8.6, 6.5, 7.4, 10.4, 8.8, 7.5, 10.1],
+      [0.4, 1.4, 1.85, 1.3, 0.4, 1.4, 1.6, 0.9],
+      1.8,
+      [11.2, 10.0, 8.3, 8.7, 10.8, 10.2, 9.1, 11.0],
+    ),
+    measurements: [
+      {
+        id: 1012,
+        measured_at: '2026-11-10',
+        source: 'import',
+        points: [10.8, 8.6, 6.5, 7.4, 10.4, 8.8, 7.5, 10.1].map((v, idx) => ({
+          point_index: idx + 1,
+          angle_deg: Number((idx * 45 + 22.5).toFixed(1)),
+          thickness_mm: v,
+          rate_mm_per_year: [0.4, 1.4, 1.85, 1.3, 0.4, 1.4, 1.6, 0.9][idx],
+        })),
+      },
+    ],
+  },
+  {
+    id: 115,
+    pipeline: 'ПВ 10',
+    line: 'Линия 1',
+    picket: 'ПК 0',
+    label: '10,0,2',
+    length_m: 11.1,
+    latitude: '64.63895',
+    longitude: '030.74915',
+    group_code: 'К-2',
+    is_corner: false,
+    is_crossing: false,
+    is_bandage: false,
+    is_measurable: true,
+    custom_period_months: null,
+    repairs: ['2021 М', '05.25 Р'],
+    status_code: 'operate',
+    recommendation: 'Продолжить эксплуатацию',
+    is_emergency: false,
+    has_deviation: false,
+    has_negative_dynamics: false,
+    deviation_summary: '',
+    approaching_action: null,
+    next_action_code: 'replace',
+    due_date: '02.2028',
+    due_date_iso: '2028-02-01',
+    remaining_months: 14,
+    last_measured_at: '2026-09-14',
+    last_measured_min_mm: 6.4,
+    projected_min_mm: 5.95,
+    limiting_point_index: 3,
+    limiting_point_rate: 1.65,
+    calc_mode_label: 'По нормативу',
+    turn_aligned: false,
+    projected_points: buildPoints(
+      [9.9, 8.2, 6.4, 7.1, 9.8, 8.4, 7.3, 9.6],
+      [0.6, 1.2, 1.65, 1.2, 0.6, 1.1, 1.4, 0.8],
+      3.3,
+      [10.5, 9.4, 8.0, 8.3, 10.4, 9.5, 8.7, 10.4],
+    ),
+    measurements: [
+      {
+        id: 1013,
+        measured_at: '2026-09-14',
+        source: 'import',
+        points: [9.9, 8.2, 6.4, 7.1, 9.8, 8.4, 7.3, 9.6].map((v, idx) => ({
+          point_index: idx + 1,
+          angle_deg: Number((idx * 45 + 22.5).toFixed(1)),
+          thickness_mm: v,
+          rate_mm_per_year: [0.6, 1.2, 1.65, 1.2, 0.6, 1.1, 1.4, 0.8][idx],
+        })),
+      },
+    ],
+  },
+  {
+    id: 116,
+    pipeline: 'ПВ 10',
+    line: 'Линия 1',
+    picket: 'ПК 0',
+    label: '10,0,3',
+    length_m: 11.4,
+    latitude: '64.63880',
+    longitude: '030.74930',
+    group_code: 'К-2',
+    is_corner: false,
+    is_crossing: false,
+    is_bandage: false,
+    is_measurable: true,
+    custom_period_months: null,
+    repairs: ['2023 М'],
+    status_code: 'operate',
+    recommendation: 'Продолжить эксплуатацию',
+    is_emergency: false,
+    has_deviation: false,
+    has_negative_dynamics: false,
+    deviation_summary: '',
+    approaching_action: null,
+    next_action_code: 'turn',
+    due_date: '05.2028',
+    due_date_iso: '2028-05-01',
+    remaining_months: 17,
+    last_measured_at: '2026-09-14',
+    last_measured_min_mm: 7.5,
+    projected_min_mm: 7.09,
+    limiting_point_index: 3,
+    limiting_point_rate: 1.45,
+    calc_mode_label: 'По нормативу',
+    turn_aligned: false,
+    projected_points: buildPoints(
+      [11.0, 9.1, 7.5, 8.1, 10.8, 9.3, 8.2, 10.7],
+      [0.5, 1.1, 1.45, 1.1, 0.5, 1.0, 1.3, 0.7],
+      3.3,
+      [11.5, 10.2, 8.9, 9.2, 11.3, 10.3, 9.5, 11.4],
+    ),
+    measurements: [
+      {
+        id: 1014,
+        measured_at: '2026-09-14',
+        source: 'import',
+        points: [11.0, 9.1, 7.5, 8.1, 10.8, 9.3, 8.2, 10.7].map((v, idx) => ({
+          point_index: idx + 1,
+          angle_deg: Number((idx * 45 + 22.5).toFixed(1)),
+          thickness_mm: v,
+          rate_mm_per_year: [0.5, 1.1, 1.45, 1.1, 0.5, 1.0, 1.3, 0.7][idx],
+        })),
+      },
+    ],
+  },
 ]
 
-export const FORECAST_24M: ForecastBucket[] = (() => {
+const RU_MONTHS_FULL = [
+  'Январь',
+  'Февраль',
+  'Март',
+  'Апрель',
+  'Май',
+  'Июнь',
+  'Июль',
+  'Август',
+  'Сентябрь',
+  'Октябрь',
+  'Ноябрь',
+  'Декабрь',
+]
+
+export function formatMonthFullRu(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number)
+  return `${RU_MONTHS_FULL[(m || 1) - 1]} ${y}`
+}
+
+export function pipeMatchesForecastMonth(
+  pipe: MockPipe,
+  monthKey: string,
+  action: 'replace' | 'turn' | null,
+): boolean {
+  if (!pipe.due_date_iso || !pipe.next_action_code) return false
+  if (action && pipe.next_action_code !== action) return false
+  const pipeYm = pipe.due_date_iso.slice(0, 7)
+  if (monthKey === '2026-12') {
+    return pipeYm <= '2026-12' // M0 includes overdue pipes
+  }
+  return pipeYm === monthKey
+}
+
+export function buildForecast24m(pipes: MockPipe[]): ForecastBucket[] {
   const startYear = 2026
   const startMonth = 12
-  const turnSeries = [14, 6, 9, 12, 8, 5, 11, 7, 4, 10, 6, 8, 13, 5, 7, 9, 6, 4, 8, 10, 5, 6, 7, 4]
-  const replSeries = [18, 4, 7, 5, 9, 6, 4, 8, 6, 5, 11, 7, 5, 9, 6, 4, 7, 8, 5, 6, 9, 4, 5, 6]
   return Array.from({ length: 24 }, (_, idx) => {
     const absM = startYear * 12 + (startMonth - 1) + idx
     const y = Math.floor(absM / 12)
     const m = (absM % 12) + 1
     const mm = String(m).padStart(2, '0')
+    const monthKey = `${y}-${mm}`
+    const yy = String(y).slice(2)
+
+    let turnCount = 0
+    let replaceCount = 0
+    let overdueIncluded = 0
+
+    for (const p of pipes) {
+      if (p.is_bandage || !p.due_date_iso || !p.next_action_code) continue
+      const pYm = p.due_date_iso.slice(0, 7)
+      const isMatch = idx === 0 ? pYm <= monthKey : pYm === monthKey
+      if (!isMatch) continue
+      if (p.next_action_code === 'turn') turnCount += 1
+      if (p.next_action_code === 'replace') replaceCount += 1
+      if (idx === 0 && pYm < monthKey) overdueIncluded += 1
+    }
+
     return {
-      month_key: `${y}-${mm}`,
-      label: `${mm}.${y}`,
-      turn_count: turnSeries[idx],
-      replace_count: replSeries[idx],
-      overdue_included: idx === 0 ? 11 : 0,
+      month_key: monthKey,
+      label: `${mm}.${yy}`,
+      turn_count: turnCount,
+      replace_count: replaceCount,
+      overdue_included: overdueIncluded,
     }
   })
-})()
+}
+
+export interface TemplateColumnSpec {
+  col: string
+  header: string
+  required: string
+  format: string
+  example: string
+}
+
+export const TEMPLATE_V2_RULES: string[] = [
+  'Лист 1 всегда называется «Инструкция» — его не удалять и не переименовывать; парсер пропускает его штатно.',
+  'Начиная с Листа 2 и далее — строго 1 лист = 1 пульповод (имя листа = наименование ПВ, напр. «ПВ 1», «ПВ 2 распределительный»).',
+  'Строка 1 на каждом листе данных — фиксированные заголовки A1:K1 + точки Т. 1…Т. N подряд без пропусков.',
+  'Объединённые ячейки (Merged Cells) в строках данных строго запрещены; Дата замера указывается в каждой измеряемой строке.',
+  'Столбец «Тип объекта» заполняется строго из выпадающего списка: Труба / Угловая / Переезд / Неизмеряемая / Бандаж.',
+  'Недоступная точка замера записывается как «Н/Д» (или «Нет доступа»); пустая ячейка в строке с замером запрещена.',
+]
+
+export const TEMPLATE_V2_COLUMNS: TemplateColumnSpec[] = [
+  { col: 'A', header: 'Линия', required: 'Да', format: 'Целое ≥ 1', example: '1' },
+  { col: 'B', header: 'Пикет', required: 'Да', format: 'Число / текст', example: '0 (Стена ПНС)' },
+  { col: 'C', header: 'Труба', required: 'Да', format: 'Уникальный код в ПК', example: '1,0,1 или Бандаж №1' },
+  { col: 'D', header: 'Тип объекта', required: 'Да', format: 'Список (5 значений)', example: 'Труба / Угловая / Бандаж' },
+  { col: 'E', header: 'Группа критичности', required: 'Нет', format: 'Список К-1..К-3', example: 'К-1' },
+  { col: 'F', header: 'Длина, м', required: 'Нет', format: 'Число (без «м»)', example: '11.20' },
+  { col: 'G', header: 'Дата замера', required: 'Да*', format: 'ДД.ММ.ГГГГ в каждой строке', example: '15.10.2027' },
+  { col: 'H', header: 'Широта', required: 'Нет', format: 'Текст (ведущие нули)', example: '64.64600' },
+  { col: 'I', header: 'Долгота', required: 'Нет', format: 'Текст (ведущие нули)', example: '030.74200' },
+  { col: 'J', header: 'История замен и разворотов', required: 'Нет', format: 'ММ.ГГГГ Код через «;»', example: '10.2020 М; 06.2023 Р' },
+  { col: 'K', header: 'Примечание', required: 'Нет', format: 'Свободный текст', example: 'Замер после ревизии' },
+  { col: 'L…', header: 'Т. 1 … Т. N (8–44)', required: 'Да*', format: 'Число 0–50 или «Н/Д»', example: '9.10 | 8.90 | Н/Д' },
+]
+
+export interface TemplateSampleRow {
+  key: string
+  line: string
+  picket: string
+  pipe: string
+  obj_type: string
+  group: string
+  length_m: string
+  date: string
+  coords: string
+  history: string
+  t1: string
+  t2: string
+  t3: string
+  t4: string
+}
+
+export const TEMPLATE_V2_SAMPLE_ROWS: TemplateSampleRow[] = [
+  {
+    key: 'r2',
+    line: '1',
+    picket: '0 (Стена ПНС)',
+    pipe: '1,0,1',
+    obj_type: 'Труба',
+    group: 'К-1',
+    length_m: '7.20',
+    date: '15.10.2027',
+    coords: '64.64600 / 030.74200',
+    history: '10.2020 М; 06.2023 Р',
+    t1: '9.10',
+    t2: '8.90',
+    t3: '7.80',
+    t4: '6.40',
+  },
+  {
+    key: 'r3',
+    line: '1',
+    picket: '0 (Стена ПНС)',
+    pipe: '1,0,2',
+    obj_type: 'Угловая',
+    group: 'К-1',
+    length_m: '10.40',
+    date: '15.10.2027',
+    coords: '64.64598 / 030.74226',
+    history: '10.2020 М',
+    t1: '10.80',
+    t2: 'Н/Д',
+    t3: '8.10',
+    t4: '7.90',
+  },
+  {
+    key: 'r4',
+    line: '1',
+    picket: '0 (Стена ПНС)',
+    pipe: 'Бандаж №1',
+    obj_type: 'Бандаж',
+    group: '',
+    length_m: '0.17',
+    date: '',
+    coords: '64.64599 / 030.74220',
+    history: '',
+    t1: '',
+    t2: '',
+    t3: '',
+    t4: '',
+  },
+]
+
+export const FORECAST_24M: ForecastBucket[] = buildForecast24m(INITIAL_PIPES)
 
 export const INITIAL_PIPELINE_RATES: PipelineWearRate[] = [
   { id: 1, name: 'ПВ 1', diameter_mm: 1220, custom_rate: 5.2 },
@@ -863,9 +1297,9 @@ export const CHANGES_CATALOG: ChangeCatalogItem[] = [
     screen: 'matrix',
     screenLabel: 'Матрица состояния',
     kind: 'added',
-    title: 'Столбчатая диаграмма прогноза на 24 месяца вперёд',
+    title: 'Сворачиваемая интерактивная диаграмма прогноза на 24 мес.',
     was: 'Диаграмма отсутствовала (была отложена в V1).',
-    now: '24 месяца от текущего, по 2 столбца «Разворот» и «Замена» (просроченные суммируются в 1-й месяц).',
+    now: 'Сворачиваемый блок с нативными шрифтами, интерактивной легендой, наведением и кликом по месяцу для фильтрации Матрицы ниже.',
   },
   {
     id: 'FB-08',
@@ -923,9 +1357,9 @@ export const CHANGES_CATALOG: ChangeCatalogItem[] = [
     screen: 'upload',
     screenLabel: 'Загрузка Excel',
     kind: 'added',
-    title: 'Удаление загрузки с данными + кнопка «Скачать шаблон Excel»',
-    was: 'Был только импорт; удалить ошибочный файл или выгрузить эталонный шаблон было нельзя.',
-    now: 'Кнопка «Удалить» в журнале с окном предпросмотра последствий и кнопка «Скачать шаблон Excel» для подрядчиков.',
+    title: 'Строгий шаблон Excel v2 (Лист 1 «Инструкция», Лист 2+ данные) и откат загрузки',
+    was: 'Был только эвристический импорт; шаблона и удаления ошибочного файла не было.',
+    now: 'Строгий детерминированный шаблон v2 с инструкцией на 1-м листе, предпросмотр шаблона, переключатель строгого/архивного режима и удаление загрузки с данными.',
   },
   {
     id: 'FB-21',

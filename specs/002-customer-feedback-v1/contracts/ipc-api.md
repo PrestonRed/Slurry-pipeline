@@ -15,7 +15,9 @@
   {
     filter?: 'all' | 'replace' | 'turn' | 'operate' | 'error' | 'coverage_missing'
     search?: string
-    show_bandages?: boolean // default false (FR-043)
+    show_bandages?: boolean          // default false (FR-043)
+    due_month?: string | null        // 'YYYY-MM' cross-filter from 24m chart click (FR-039; M0 includes overdue)
+    due_action?: 'replace' | 'turn' | null // optional series filter when clicking a month
   }
   ```
   *(Removed `sort_by` parameter — all 4 levels are always sorted in natural numeric order per `FR-042`.)*
@@ -108,9 +110,9 @@
 | `import:previewDeleteUpload` *(new)* | `editor+` | `{ upload_log_id: number }` | `{ upload_log_id: number, file_name: string, measurements_to_delete: number, pipes_to_delete: number, pipes_to_recalculate: number, manual_edits_affected: number, sample_manual_pipes: string[] }` |
 | `import:deleteUpload` *(new)* | `editor+` | `{ upload_log_id: number }` | `{ deleted: boolean, deleted_measurements: number, deleted_pipes: number, recalculated_pipes: number }` |
 | `import:exportSkippedRows` *(new)* | any | `{ upload_log_id: number, format: 'xlsx' \| 'csv' }` | `{ canceled: boolean, saved_path?: string, rows_exported?: number }` |
-| `import:downloadTemplate` *(new)* | any | `void` | `{ canceled: boolean, saved_path?: string }` |
+| `import:downloadTemplate` *(new)* | any | `void` | `{ canceled: boolean, saved_path?: string }` (generates strict v2 `.xlsx` per `contracts/excel-template-v2.md`: Sheet 1 `Инструкция`, Sheet 2 `ПВ 1` with Data Validation dropdowns) |
 
-- Existing channels `import:pickExcelFile`, `import:runExcelImport`, `import:getLogs`, `import:getLogDetail` remain backward-compatible, with `import:runExcelImport` now persisting `upload_log_id` / `created_by_upload_log_id` across all imported rows (`FR-051`).
+- Existing channel `import:runExcelImport` is extended with optional `import_mode?: 'strict_v2' | 'legacy_compat'` (default `'strict_v2'`) and persists `upload_log_id` / `created_by_upload_log_id` across all imported rows (`FR-050`, `FR-051`, `FR-052`). `import:pickExcelFile`, `import:getLogs`, `import:getLogDetail` remain backward-compatible.
 
 ---
 

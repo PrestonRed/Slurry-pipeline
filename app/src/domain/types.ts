@@ -50,6 +50,18 @@ export const DEVIATION_DIRECTION = {
 
 export type DeviationDirection = (typeof DEVIATION_DIRECTION)[keyof typeof DEVIATION_DIRECTION]
 
+export type ActionCode = 'replace' | 'turn'
+
+export type MatrixFilterKey =
+  | 'all'
+  | 'replace'
+  | 'turn'
+  | 'operate'
+  | 'error'
+  | 'coverage_missing'
+
+export type ExcelImportMode = 'strict_v2' | 'legacy_compat'
+
 export const ERROR_CODE = {
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   FORBIDDEN_ROLE: 'FORBIDDEN_ROLE',
@@ -95,6 +107,7 @@ export interface AuthStateDto {
 export interface CriticalityGroupDto {
   code: 'К-1' | 'К-2' | 'К-3'
   description: string
+  emergency_thickness_mm: number
   replace_thickness_mm: number
   turn_thickness_mm: number
   alert_horizon_months: number
@@ -137,6 +150,18 @@ export interface WearSectorProfileDto {
   sort_order: number
 }
 
+export interface WearSectorPointOverrideDto {
+  points_count: number
+  point_index: number
+  factor: number
+}
+
+export interface PipelineBriefDto {
+  id: number
+  name: string
+  diameter_mm: number
+}
+
 export interface FeatureWearFactorDto {
   feature_key: string
   label: string
@@ -148,6 +173,9 @@ export interface WearConfigDto {
   settings: WearSettingsDto
   sectors: WearSectorProfileDto[]
   feature_factors: FeatureWearFactorDto[]
+  pipelines: PipelineBriefDto[]
+  available_point_counts: number[]
+  point_overrides: WearSectorPointOverrideDto[]
 }
 
 export interface RepairRecordDto {
@@ -195,13 +223,41 @@ export interface PerPointRateDto {
   source: 'historical' | 'normative'
 }
 
+export interface ProjectedPointDto {
+  point_index: number
+  angle_deg: number
+  fact_mm: number | null
+  rate_mm_per_year: number | null
+  forecast_mm: number | null
+}
+
+export interface ProjectedProfileDto {
+  reference_date: string
+  last_measured_at: string | null
+  last_measured_min_mm: number | null
+  projected_min_mm: number | null
+  limiting_point_index: number | null
+  limiting_point_rate: number | null
+  points: ProjectedPointDto[]
+}
+
 export interface PipeStatusDto {
   pipe_id: number
+  reference_date: string
   status_code: PipeStatusCode
+  is_emergency: boolean
+  has_negative_dynamics: boolean
+  approaching_action: ActionCode | null
+  next_action_code: ActionCode | null
   recommendation: string
   due_date: string
+  due_date_iso: string | null
   remaining_months: number | null
   min_thickness_mm: number | null
+  limiting_point_index: number | null
+  last_measured_at: string | null
+  last_measured_min_mm: number | null
+  projected_points: ProjectedPointDto[]
   calc_mode: CalcMode
   calc_mode_label: string
   effective_rate_text: string
@@ -242,15 +298,32 @@ export interface PipePassportDto {
   repairs: RepairRecordDto[]
   measurements: MeasurementDto[]
   thresholds: CriticalityGroupDto
+  projected_profile: ProjectedProfileDto
 }
 
 export interface MatrixKpiDto {
   total: number
-  replace: number
-  turn: number
-  approaching: number
-  deviation: number
-  historical: number
+  replace_total: number
+  replace_emergency: number
+  turn_total: number
+  operate_total: number
+  operate_approaching_replace: number
+  operate_approaching_turn: number
+  alert_horizon_label: string
+  error_deviation_total: number
+  error_negative_dynamics: number
+  coverage_measured_this_year: number
+  coverage_measurable_total: number
+  coverage_pct: number
+  hidden_bandages_count: number
+}
+
+export interface Forecast24mBucketDto {
+  month_key: string
+  label: string
+  turn_count: number
+  replace_count: number
+  overdue_included: number
 }
 
 export interface MatrixPicketNodeDto {
@@ -259,6 +332,8 @@ export interface MatrixPicketNodeDto {
   status_code: PipeStatusCode
   min_thickness_mm: number | null
   remaining_months: number | null
+  due_date: string
+  due_date_iso: string | null
   replace_count: number
   turn_count: number
   pipes: PipeSummaryDto[]
@@ -270,6 +345,8 @@ export interface MatrixLineNodeDto {
   status_code: PipeStatusCode
   min_thickness_mm: number | null
   remaining_months: number | null
+  due_date: string
+  due_date_iso: string | null
   replace_count: number
   turn_count: number
   pipes_count: number
@@ -283,6 +360,8 @@ export interface MatrixPipelineNodeDto {
   status_code: PipeStatusCode
   min_thickness_mm: number | null
   remaining_months: number | null
+  due_date: string
+  due_date_iso: string | null
   replace_count: number
   turn_count: number
   pipes_count: number
@@ -291,6 +370,7 @@ export interface MatrixPipelineNodeDto {
 
 export interface MatrixOverviewDto {
   kpi: MatrixKpiDto
+  forecast_24m: Forecast24mBucketDto[]
   pipelines: MatrixPipelineNodeDto[]
 }
 
@@ -374,4 +454,21 @@ export interface UploadLogSummaryDto {
   rows_skipped: number
   deviations_count: number
   overwritten_edits_count: number
+}
+
+export interface DeleteUploadPreviewDto {
+  upload_log_id: number
+  file_name: string
+  measurements_to_delete: number
+  pipes_to_delete: number
+  pipes_to_recalculate: number
+  manual_edits_affected: number
+  sample_manual_pipes: string[]
+}
+
+export interface DeleteUploadResultDto {
+  deleted: boolean
+  deleted_measurements: number
+  deleted_pipes: number
+  recalculated_pipes: number
 }

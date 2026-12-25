@@ -158,7 +158,7 @@ export const EquipmentPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
               level: 'pipe',
               entityId: pipe.id,
               name: `Труба ${pipe.label}`,
-              meta: `L=${pipe.length_m ?? '—'} м${flags.length ? ` · ${flags.join(', ')}` : ''} · Ремонты: ${pipe.repairs_text.join(', ') || 'нет'}`,
+              meta: `L=${pipe.length_m ?? '—'} м${flags.length ? ` · ${flags.join(', ')}` : ''} · Замены/развороты: ${pipe.repairs_text.join(', ') || 'нет'}`,
               group: pipe.group_code,
               status: pipe.status.status_code,
               childCount: 0,
@@ -351,7 +351,7 @@ export const EquipmentPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
           <div className="eq-tree" role="treegrid" aria-label="Иерархия оборудования с перетаскиванием">
             <div className="eq-tree-head" role="row">
               <span>Иерархия (ПВ → Линия → Пикет → Труба)</span>
-              <span>Параметры / Ремонты</span>
+              <span>Параметры / Замены и развороты (М / Р)</span>
               <span>Группа</span>
               <span>Статус</span>
               <span>Действия</span>

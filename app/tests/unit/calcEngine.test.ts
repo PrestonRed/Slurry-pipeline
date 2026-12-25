@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   alignPointIndexAfterTurn,
   computePointAngle,
+  detectNegativeDynamics,
   evaluateForecastDeviation,
   evaluatePipeStatus,
   getFeatureMultiplier,
   getSectorFactor,
+  resolvePointFactor,
+  validateSectorsCoverage,
   type CalcPipeInput,
 } from '../../src/domain/calcEngine'
 import {
@@ -22,6 +25,7 @@ import {
 const K1: CriticalityGroupDto = {
   code: 'К-1',
   description: 'К-1',
+  emergency_thickness_mm: 4.0,
   replace_thickness_mm: 5.0,
   turn_thickness_mm: 6.0,
   alert_horizon_months: 6,
@@ -78,21 +82,42 @@ function makeInput(overrides: Partial<CalcPipeInput> = {}): CalcPipeInput {
   }
 }
 
-describe('calcEngine (FR-7 + CR-1..CR-6)', () => {
+describe('calcEngine (FR-7 + CR-1..CR-6 + FR-036..FR-054)', () => {
   it('CR-1: computes half-step symmetric angles for N=8', () => {
     expect(computePointAngle(1, 8, DEFAULT_SETTINGS)).toBe(22.5)
     expect(computePointAngle(2, 8, DEFAULT_SETTINGS)).toBe(67.5)
     expect(computePointAngle(8, 8, DEFAULT_SETTINGS)).toBe(337.5)
   })
 
-  it('CR-2 & CR-5: resolves wrap-around sector factors and corner multiplier', () => {
+  it('CR-2 & CR-5 & FR-054: resolves wrap-around sectors, point overrides, and validates 0..360 coverage', () => {
     expect(getSectorFactor(22.5, SIDE_HEAVY_SECTORS)).toBe(0)
     expect(getSectorFactor(67.5, SIDE_HEAVY_SECTORS)).toBe(1.5)
     expect(getSectorFactor(337.5, SIDE_HEAVY_SECTORS)).toBe(0)
     expect(getFeatureMultiplier({ is_corner: true, is_crossing: false }, FEATURES_CORNER_14)).toBe(1.4)
+
+    // Per-point override takes precedence over sector factor
+    expect(
+      resolvePointFactor(1, 8, 22.5, SIDE_HEAVY_SECTORS, [
+        { points_count: 8, point_index: 1, factor: 2.2 },
+      ]),
+    ).toBe(2.2)
+
+    expect(validateSectorsCoverage(SIDE_HEAVY_SECTORS)).toBeNull()
+    expect(
+      validateSectorsCoverage([
+        { name: 'A', start_deg: 0, end_deg: 100, factor: 1 },
+        { name: 'B', start_deg: 120, end_deg: 360, factor: 1 },
+      ]),
+    ).toMatch(/зазор/)
+    expect(
+      validateSectorsCoverage([
+        { name: 'A', start_deg: 0, end_deg: 200, factor: 1 },
+        { name: 'B', start_deg: 180, end_deg: 360, factor: 1 },
+      ]),
+    ).toMatch(/пересечение/)
   })
 
-  it('A-7: K-1 single measurement 9.0 mm at 4.5 mm/year gives 10 months remaining and due 02.2024/04.2024', () => {
+  it('A-7: K-1 single measurement 9.0 mm at 4.5 mm/year gives 10 months remaining and MM.YYYY due_date', () => {
     const res = evaluatePipeStatus(
       makeInput({
         measurements: [
@@ -103,7 +128,73 @@ describe('calcEngine (FR-7 + CR-1..CR-6)', () => {
     )
     expect(res.status_code).toBe(PIPE_STATUS.OPERATE)
     expect(res.remaining_months).toBe(10)
+    expect(res.due_date).toMatch(/^\d{2}\.\d{4}$/)
+    expect(res.due_date_iso).toMatch(/^\d{4}-\d{2}-01$/)
+    expect(res.limiting_point_index).toBe(1)
+    expect(res.projected_points).toHaveLength(8)
     expect(res.calc_mode).toBe(CALC_MODE.NORMATIVE)
+  })
+
+  it('FR-036 / FR-037: flags emergency threshold and separates approaching replace vs turn', () => {
+    const emerg = evaluatePipeStatus(
+      makeInput({
+        measurements: [
+          { id: 1, measured_at: '2026-10-01', points_count: 8, points: [3.8, 9, 9, 9, 9, 9, 9, 9] },
+        ],
+        reference_date: '2026-10-01',
+      }),
+    )
+    expect(emerg.status_code).toBe(PIPE_STATUS.REPLACE)
+    expect(emerg.is_emergency).toBe(true)
+    expect(emerg.due_date).toBe('10.2026')
+    expect(emerg.due_date_iso).toBe('2026-10-01')
+
+    const appTurn = evaluatePipeStatus(
+      makeInput({
+        measurements: [
+          { id: 1, measured_at: '2026-10-01', points_count: 8, points: [7.2, 10, 10, 10, 10, 10, 10, 10] },
+        ],
+        reference_date: '2026-10-01',
+      }),
+    )
+    expect(appTurn.status_code).toBe(PIPE_STATUS.OPERATE)
+    expect(appTurn.approaching_action).toBe('turn')
+
+    const appReplace = evaluatePipeStatus(
+      makeInput({
+        repairs: [
+          { id: 1, pipe_id: 1, repair_date: '2021-01-01', raw_date_label: '2021 М', repair_type: REPAIR_TYPE.INSTALL, note: '' },
+          { id: 2, pipe_id: 1, repair_date: '2024-01-01', raw_date_label: '01.24 Р', repair_type: REPAIR_TYPE.TURN, note: '' },
+        ],
+        measurements: [
+          { id: 1, measured_at: '2026-10-01', points_count: 8, points: [6.4, 10, 10, 10, 10, 10, 10, 10] },
+        ],
+        reference_date: '2026-10-01',
+      }),
+    )
+    expect(appReplace.status_code).toBe(PIPE_STATUS.OPERATE)
+    expect(appReplace.approaching_action).toBe('replace')
+  })
+
+  it('FR-037: detects negative dynamics (fact > prev) including 180-deg turn alignment', () => {
+    expect(
+      detectNegativeDynamics(
+        { id: 1, measured_at: '2025-08-01', points_count: 8, points: [9.0, 9, 9, 9, 9, 9, 9, 9] },
+        { id: 2, measured_at: '2026-08-01', points_count: 8, points: [9.3, 8.5, 8.5, 8.5, 8.5, 8.5, 8.5, 8.5] },
+        false,
+      ),
+    ).toBe(true)
+
+    const withNeg = evaluatePipeStatus(
+      makeInput({
+        measurements: [
+          { id: 1, measured_at: '2025-08-01', points_count: 8, points: [9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0] },
+          { id: 2, measured_at: '2026-08-01', points_count: 8, points: [8.4, 9.5, 8.4, 8.4, 8.4, 8.4, 8.4, 8.4] },
+        ],
+        reference_date: '2026-08-01',
+      }),
+    )
+    expect(withNeg.has_negative_dynamics).toBe(true)
   })
 
   it('A-8 / E-17: 5.8 mm recommends turn if never turned, and replace if turned previously', () => {
@@ -132,7 +223,7 @@ describe('calcEngine (FR-7 + CR-1..CR-6)', () => {
     expect(withTurn.status_code).toBe(PIPE_STATUS.REPLACE)
   })
 
-  it('A-9: all points "Нет доступа" triggers replace recommendation', () => {
+  it('A-9: all points "Нет доступа" triggers replace recommendation with MM.YYYY due_date', () => {
     const res = evaluatePipeStatus(
       makeInput({
         measurements: [
@@ -143,6 +234,7 @@ describe('calcEngine (FR-7 + CR-1..CR-6)', () => {
     )
     expect(res.status_code).toBe(PIPE_STATUS.REPLACE)
     expect(res.min_thickness_mm).toBeNull()
+    expect(res.due_date).toBe('08.2025')
   })
 
   it('A-19 / CR-2 / CR-5: corner pipe + side-heavy sector yields 9.45 mm/year on sides and 0 on top/bottom', () => {
@@ -156,8 +248,8 @@ describe('calcEngine (FR-7 + CR-1..CR-6)', () => {
         reference_date: '2025-08-01',
       }),
     )
-    expect(res.per_point_rates[0].rate_mm_per_year).toBe(0) // T.1 = 22.5 deg (top)
-    expect(res.per_point_rates[1].rate_mm_per_year).toBeCloseTo(9.45, 2) // T.2 = 67.5 deg (right)
+    expect(res.per_point_rates[0].rate_mm_per_year).toBe(0)
+    expect(res.per_point_rates[1].rate_mm_per_year).toBeCloseTo(9.45, 2)
   })
 
   it('A-23a / CR-6: 3 consecutive calendar years switches to OLS historical regression (~0.90 mm/year)', () => {
@@ -186,7 +278,6 @@ describe('calcEngine (FR-7 + CR-1..CR-6)', () => {
           { id: 2, pipe_id: 1, repair_date: '2023-06-01', raw_date_label: '06.23 Р', repair_type: REPAIR_TYPE.TURN, note: '' },
         ],
         measurements: [
-          // Pre-turn: T.5 was 12.0 -> aligns to T.1!
           { id: 1, measured_at: '2022-08-01', points_count: 8, points: [10, 10, 10, 10, 12.0, 10, 10, 10] },
           { id: 2, measured_at: '2023-08-01', points_count: 8, points: [11.0, 10, 10, 10, 10, 10, 10, 10] },
           { id: 3, measured_at: '2024-08-01', points_count: 8, points: [10.0, 10, 10, 10, 10, 10, 10, 10] },
@@ -226,6 +317,7 @@ describe('calcEngine (FR-7 + CR-1..CR-6)', () => {
     )
     expect(res.calc_mode).toBe(CALC_MODE.PERIODIC)
     expect(res.due_date).toBe('06.2026')
+    expect(res.due_date_iso).toBe('2026-06-01')
     expect(res.remaining_months).toBe(12)
   })
 

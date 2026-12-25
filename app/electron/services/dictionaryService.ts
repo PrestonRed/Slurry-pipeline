@@ -1,3 +1,4 @@
+import { validateSectorsCoverage } from '../../src/domain/calcEngine'
 import { ValidationError } from '../../src/domain/errors'
 import type {
   CriticalityGroupDto,
@@ -5,6 +6,7 @@ import type {
   FeatureWearFactorDto,
   ScopeLevel,
   WearConfigDto,
+  WearSectorPointOverrideDto,
   WearSectorProfileDto,
   WearSettingsDto,
 } from '../../src/domain/types'
@@ -27,6 +29,9 @@ export class DictionaryService {
       settings: this.dictionaryDao.getWearSettings(),
       sectors: this.dictionaryDao.listSectors(),
       feature_factors: this.dictionaryDao.listFeatureFactors(),
+      pipelines: this.dictionaryDao.listPipelinesBrief(),
+      available_point_counts: this.dictionaryDao.listAvailablePointCounts(),
+      point_overrides: this.dictionaryDao.listPointOverrides(),
     }
   }
 
@@ -35,6 +40,7 @@ export class DictionaryService {
     settings: WearSettingsDto
     sectors: Omit<WearSectorProfileDto, 'id'>[]
     feature_factors: FeatureWearFactorDto[]
+    point_overrides?: WearSectorPointOverrideDto[]
   }): { recalculated_pipes: number } {
     const actor = this.rbac.requireEditor()
 
@@ -42,18 +48,43 @@ export class DictionaryService {
       if (ov.rate_mm_per_year !== null && ov.rate_mm_per_year < 0) {
         throw new ValidationError('Скорость износа не может быть отрицательной.')
       }
-      if (ov.scope_level === 'global' && (ov.rate_mm_per_year === null || ov.rate_mm_per_year <= 0)) {
+      if (
+        ov.scope_level === 'global' &&
+        (ov.rate_mm_per_year === null || ov.rate_mm_per_year <= 0)
+      ) {
         throw new ValidationError('Глобальная скорость износа должна быть больше 0.')
       }
     }
-    for (const s of input.sectors) {
-      if (s.factor < 0) {
-        throw new ValidationError('Коэффициент сектора не может быть отрицательным.')
+
+    if (input.sectors.length > 0) {
+      const sectorErr = validateSectorsCoverage(input.sectors)
+      if (sectorErr) {
+        throw new ValidationError(sectorErr)
       }
     }
+
     for (const f of input.feature_factors) {
       if (f.factor < 0) {
         throw new ValidationError('Коэффициент признака не может быть отрицательным.')
+      }
+    }
+
+    const pointOverrides = input.point_overrides ?? []
+    for (const po of pointOverrides) {
+      if (po.points_count < 8 || po.points_count > 44) {
+        throw new ValidationError(
+          `Некорректное число точек N=${po.points_count} (допустимо 8–44).`,
+        )
+      }
+      if (po.point_index < 1 || po.point_index > po.points_count) {
+        throw new ValidationError(
+          `Номер точки Т.${po.point_index} выходит за пределы 1..${po.points_count}.`,
+        )
+      }
+      if (po.factor < 0 || po.factor > 10) {
+        throw new ValidationError(
+          `Коэффициент точки Т.${po.point_index} должен быть в диапазоне 0–10.`,
+        )
       }
     }
 
@@ -71,6 +102,9 @@ export class DictionaryService {
     if (input.feature_factors.length > 0) {
       this.dictionaryDao.saveFeatureFactors(input.feature_factors)
     }
+    if (input.point_overrides !== undefined) {
+      this.dictionaryDao.savePointOverrides(pointOverrides)
+    }
 
     const count = this.recalc.recalculateAll()
     this.accessDao.insertAudit({
@@ -78,7 +112,11 @@ export class DictionaryService {
       action_type: 'dictionary_update_wear',
       entity_type: 'wear_config',
       entity_id: '1',
-      after_json: { recalculated_pipes: count },
+      after_json: {
+        recalculated_pipes: count,
+        sectors_count: input.sectors.length,
+        point_overrides_count: pointOverrides.length,
+      },
     })
     return { recalculated_pipes: count }
   }
@@ -100,13 +138,25 @@ export class DictionaryService {
     const actor = this.rbac.requireEditor()
 
     for (const g of input.groups) {
+      if (g.emergency_thickness_mm < 0) {
+        throw new ValidationError(
+          `Ошибка проверки (${g.code}): аварийный порог (${g.emergency_thickness_mm} мм) не может быть отрицательным.`,
+        )
+      }
+      if (g.emergency_thickness_mm > g.replace_thickness_mm) {
+        throw new ValidationError(
+          `Ошибка проверки (${g.code}): аварийный порог (${g.emergency_thickness_mm} мм) не может превышать толщину замены (${g.replace_thickness_mm} мм).`,
+        )
+      }
       if (g.turn_thickness_mm < g.replace_thickness_mm) {
         throw new ValidationError(
           `Ошибка проверки (${g.code}): толщина разворота (${g.turn_thickness_mm} мм) не может быть меньше толщины замены (${g.replace_thickness_mm} мм).`,
         )
       }
       if (g.alert_horizon_months < 1 || g.non_measurable_period_months < 1) {
-        throw new ValidationError(`Горизонт оповещения и периодичность (${g.code}) должны быть не меньше 1 мес.`)
+        throw new ValidationError(
+          `Горизонт оповещения и периодичность (${g.code}) должны быть не меньше 1 мес.`,
+        )
       }
     }
 

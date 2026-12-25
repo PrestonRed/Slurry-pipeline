@@ -1,14 +1,19 @@
+import { naturalCompareRu } from '../../src/domain/normalization'
 import type {
   CriticalityGroupDto,
   CriticalityLevelDto,
   FeatureWearFactorDto,
+  PipelineBriefDto,
   PipeStatusCode,
   ScopeLevel,
   WearRateOverrideDto,
+  WearSectorPointOverrideDto,
   WearSectorProfileDto,
   WearSettingsDto,
 } from '../../src/domain/types'
 import type { PortableDatabase } from './database'
+
+const STANDARD_POINT_COUNTS = [8, 12, 16, 20, 24, 32, 36, 44]
 
 export class DictionaryDao {
   constructor(private readonly db: PortableDatabase) {}
@@ -19,6 +24,9 @@ export class DictionaryDao {
       .map((r) => ({
         code: String(r.code) as 'К-1' | 'К-2' | 'К-3',
         description: String(r.description),
+        emergency_thickness_mm: Number(
+          r.emergency_thickness_mm ?? Math.max(0, Number(r.replace_thickness_mm) - 1),
+        ),
         replace_thickness_mm: Number(r.replace_thickness_mm),
         turn_thickness_mm: Number(r.turn_thickness_mm),
         alert_horizon_months: Number(r.alert_horizon_months),
@@ -36,11 +44,12 @@ export class DictionaryDao {
       for (const g of groups) {
         this.db.run(
           `UPDATE criticality_groups
-             SET description = ?, replace_thickness_mm = ?, turn_thickness_mm = ?,
-                 alert_horizon_months = ?, non_measurable_period_months = ?
+             SET description = ?, emergency_thickness_mm = ?, replace_thickness_mm = ?,
+                 turn_thickness_mm = ?, alert_horizon_months = ?, non_measurable_period_months = ?
            WHERE code = ?`,
           [
             g.description,
+            g.emergency_thickness_mm,
             g.replace_thickness_mm,
             g.turn_thickness_mm,
             g.alert_horizon_months,
@@ -223,6 +232,51 @@ export class DictionaryDao {
         )
       })
     })
+  }
+
+  public listPointOverrides(): WearSectorPointOverrideDto[] {
+    return this.db
+      .all<Record<string, unknown>>(
+        'SELECT points_count, point_index, factor FROM wear_sector_point_overrides ORDER BY points_count, point_index',
+      )
+      .map((r) => ({
+        points_count: Number(r.points_count),
+        point_index: Number(r.point_index),
+        factor: Number(r.factor),
+      }))
+  }
+
+  public savePointOverrides(overrides: WearSectorPointOverrideDto[]): void {
+    const now = new Date().toISOString()
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM wear_sector_point_overrides')
+      for (const ov of overrides) {
+        this.db.run(
+          `INSERT INTO wear_sector_point_overrides (points_count, point_index, factor, updated_at)
+           VALUES (?, ?, ?, ?)`,
+          [ov.points_count, ov.point_index, ov.factor, now],
+        )
+      }
+    })
+  }
+
+  public listPipelinesBrief(): PipelineBriefDto[] {
+    return this.db
+      .all<Record<string, unknown>>('SELECT id, name, diameter_mm FROM pipelines')
+      .map((r) => ({
+        id: Number(r.id),
+        name: String(r.name),
+        diameter_mm: Number(r.diameter_mm),
+      }))
+      .toSorted((a, b) => naturalCompareRu(a.name, b.name))
+  }
+
+  public listAvailablePointCounts(): number[] {
+    const observed = this.db
+      .all<{ points_count: number }>('SELECT DISTINCT points_count FROM measurements')
+      .map((r) => Number(r.points_count))
+      .filter((n) => n >= 8 && n <= 44)
+    return Array.from(new Set([...STANDARD_POINT_COUNTS, ...observed])).toSorted((a, b) => a - b)
   }
 
   public listFeatureFactors(): FeatureWearFactorDto[] {

@@ -1,10 +1,15 @@
+import ExcelJS from 'exceljs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { evaluateForecastDeviation } from '../../src/domain/calcEngine'
-import { FileInvalidError } from '../../src/domain/errors'
+import { FileInvalidError, NotFoundError } from '../../src/domain/errors'
 import { parseExcelBuffer } from '../../src/domain/excelParser'
+import { buildTemplateV2Buffer } from '../../src/domain/excelTemplateV2'
 import type {
+  DeleteUploadPreviewDto,
+  DeleteUploadResultDto,
   DeviationReportItemDto,
+  ExcelImportMode,
   OverwrittenEditReportDto,
   SkippedRowReportDto,
   UploadLogSummaryDto,
@@ -18,6 +23,12 @@ import type { EquipmentDao } from '../dao/equipmentDao'
 import type { MeasurementDao } from '../dao/measurementDao'
 import type { RbacGuard } from './rbacGuard'
 import type { RecalculationService } from './recalculationService'
+
+function escapeCsvCell(val: string | number): string {
+  const s = String(val)
+  if (/[;"\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`
+  return s
+}
 
 export class ExcelImportService {
   constructor(
@@ -34,6 +45,7 @@ export class ExcelImportService {
     file_path: string
     overwrite_manual: boolean
     auto_create_pipelines: boolean
+    import_mode?: ExcelImportMode
   }): Promise<UploadReportDto> {
     if (!fs.existsSync(input.file_path)) {
       throw new FileInvalidError('Файл не найден по указанному пути.')
@@ -44,6 +56,7 @@ export class ExcelImportService {
       file_name: path.basename(input.file_path),
       overwrite_manual: input.overwrite_manual,
       auto_create_pipelines: input.auto_create_pipelines,
+      import_mode: input.import_mode ?? 'strict_v2',
     })
   }
 
@@ -52,10 +65,31 @@ export class ExcelImportService {
     file_name: string
     overwrite_manual: boolean
     auto_create_pipelines: boolean
+    import_mode?: ExcelImportMode
   }): Promise<UploadReportDto> {
     const actor = this.rbac.requireEditor()
-    const parsed = await parseExcelBuffer(input.buffer, input.file_name)
+    const importMode: ExcelImportMode = input.import_mode ?? 'legacy_compat'
+    const parsed = await parseExcelBuffer(input.buffer, input.file_name, importMode)
     const settings = this.dictionaryDao.getWearSettings()
+
+    const uploadedAt = new Date().toISOString()
+    // Pre-create upload_log row so all created measurements/entities get exact upload provenance (FR-051)
+    const logId = this.measurementDao.insertUploadLog({
+      file_name: input.file_name,
+      uploaded_by: actor.full_name,
+      uploaded_at: uploadedAt,
+      status: 'partial',
+      sheets_processed: 0,
+      sheets_skipped: 0,
+      rows_loaded: 0,
+      rows_skipped: 0,
+      deviations_count: 0,
+      overwritten_edits_count: 0,
+      sheets: [],
+      skipped_rows: [],
+      deviations: [],
+      overwritten_edits: [],
+    })
 
     const sheetReports: UploadSheetReportDto[] = []
     const skippedRows: SkippedRowReportDto[] = []
@@ -82,6 +116,24 @@ export class ExcelImportService {
         continue
       }
 
+      if (sheet.status === 'failed') {
+        sheetsSkipped += 1
+        totalRowsSkipped += sheet.skipped_rows.length
+        for (const sr of sheet.skipped_rows) {
+          skippedRows.push({ sheet_name: sheet.sheet_name, ...sr })
+        }
+        sheetReports.push({
+          sheet_name: sheet.sheet_name,
+          pipeline_name: null,
+          status: 'failed',
+          rows_total: sheet.rows_total,
+          rows_loaded: 0,
+          rows_skipped: sheet.skipped_rows.length,
+          reason: sheet.reason,
+        })
+        continue
+      }
+
       let pipeline = this.equipmentDao.findPipelineByNormalizedName(sheet.normalized_pipeline_name)
       if (!pipeline) {
         if (!input.auto_create_pipelines) {
@@ -97,16 +149,15 @@ export class ExcelImportService {
           })
           continue
         }
-        pipeline = this.equipmentDao.ensurePipeline(sheet.sheet_name, true)
+        pipeline = this.equipmentDao.ensurePipeline(sheet.sheet_name, true, 1220, logId)
       }
 
-      // Sheet-atomic transaction (FR-6.5)
       try {
         const affectedPipeIds = new Set<number>()
         this.db.transaction(() => {
           for (const row of sheet.rows) {
-            const line = this.equipmentDao.ensureLine(pipeline!.id, row.line_name)
-            const picket = this.equipmentDao.ensurePicket(line.id, row.picket_name)
+            const line = this.equipmentDao.ensureLine(pipeline!.id, row.line_name, logId)
+            const picket = this.equipmentDao.ensurePicket(line.id, row.picket_name, logId)
             let pipe = this.equipmentDao.findPipeInPicket(picket.id, row.label)
             if (!pipe) {
               pipe = this.equipmentDao.createPipe({
@@ -115,7 +166,7 @@ export class ExcelImportService {
                 length_m: row.length_m,
                 latitude: row.latitude,
                 longitude: row.longitude,
-                group_code: pipeline!.default_group_code,
+                group_code: row.group_code ?? pipeline!.default_group_code,
                 is_corner: row.is_corner,
                 is_crossing: row.is_crossing,
                 is_bandage: row.is_bandage,
@@ -125,11 +176,16 @@ export class ExcelImportService {
                   suffix: row.raw_suffix,
                   warnings: row.warnings,
                 }),
+                created_by_upload_log_id: logId,
               })
             }
 
             for (const rep of row.repairs) {
-              this.measurementDao.addRepairIfMissing({ pipe_id: pipe.id, ...rep })
+              this.measurementDao.addRepairIfMissing({
+                pipe_id: pipe.id,
+                ...rep,
+                created_by_upload_log_id: logId,
+              })
             }
 
             if (row.measured_at && row.points.length > 0) {
@@ -152,6 +208,7 @@ export class ExcelImportService {
                   measured_at: row.measured_at,
                   points: row.points,
                   source: 'import',
+                  upload_log_id: logId,
                   created_by: actor.login,
                 })
                 for (const ov of overwritten_manual_points) {
@@ -170,7 +227,6 @@ export class ExcelImportService {
             affectedPipeIds.add(pipe.id)
           }
 
-          // Recalculate affected pipes & collect CR-4 deviations
           for (const pipeId of affectedPipeIds) {
             const pipeEntity = this.equipmentDao.getPipeById(pipeId)
             if (!pipeEntity) continue
@@ -249,7 +305,7 @@ export class ExcelImportService {
     const reportBody: Omit<UploadReportDto, 'id'> = {
       file_name: input.file_name,
       uploaded_by: actor.full_name,
-      uploaded_at: new Date().toISOString(),
+      uploaded_at: uploadedAt,
       status: overallStatus,
       sheets_processed: sheetsProcessed,
       sheets_skipped: sheetsSkipped,
@@ -263,7 +319,7 @@ export class ExcelImportService {
       overwritten_edits: overwrittenEdits,
     }
 
-    const logId = this.measurementDao.insertUploadLog(reportBody)
+    this.measurementDao.updateUploadLog(logId, reportBody)
     this.accessDao.insertAudit({
       actor_login: actor.login,
       action_type: 'excel_import',
@@ -271,12 +327,112 @@ export class ExcelImportService {
       entity_id: String(logId),
       after_json: {
         file_name: input.file_name,
+        import_mode: importMode,
         rows_loaded: totalRowsLoaded,
         deviations: deviations.length,
       },
     })
 
     return { id: logId, ...reportBody }
+  }
+
+  public previewDeleteUpload(uploadLogId: number): DeleteUploadPreviewDto {
+    this.rbac.requireEditor()
+    const preview = this.measurementDao.previewDeleteUpload(uploadLogId)
+    if (!preview) throw new NotFoundError('Запись загрузки не найдена.')
+    return preview
+  }
+
+  public deleteUpload(uploadLogId: number): DeleteUploadResultDto {
+    const actor = this.rbac.requireEditor()
+    const preview = this.measurementDao.previewDeleteUpload(uploadLogId)
+    if (!preview) throw new NotFoundError('Запись загрузки не найдена.')
+
+    const res = this.measurementDao.executeDeleteUpload(uploadLogId)
+    if (!res) throw new NotFoundError('Запись загрузки не найдена.')
+
+    let recalculatedCount = 0
+    for (const pipeId of res.affected_remaining_pipe_ids) {
+      if (this.recalc.recalculatePipe(pipeId)) {
+        recalculatedCount += 1
+      }
+    }
+
+    this.accessDao.insertAudit({
+      actor_login: actor.login,
+      action_type: 'excel_import_delete',
+      entity_type: 'upload_log',
+      entity_id: String(uploadLogId),
+      before_json: preview,
+      after_json: {
+        deleted_measurements: res.deleted_measurements,
+        deleted_pipes: res.deleted_pipes,
+        recalculated_pipes: recalculatedCount,
+      },
+    })
+
+    return {
+      deleted: true,
+      deleted_measurements: res.deleted_measurements,
+      deleted_pipes: res.deleted_pipes,
+      recalculated_pipes: recalculatedCount,
+    }
+  }
+
+  public async exportSkippedRowsToPath(
+    uploadLogId: number,
+    format: 'xlsx' | 'csv',
+    targetPath: string,
+  ): Promise<{ rows_exported: number }> {
+    const detail = this.measurementDao.getUploadLogDetail(uploadLogId)
+    if (!detail) throw new NotFoundError('Запись загрузки не найдена.')
+
+    if (format === 'csv') {
+      const lines = ['Лист;Строка;Причина пропуска;Исходный фрагмент']
+      for (const sr of detail.skipped_rows) {
+        lines.push(
+          [
+            escapeCsvCell(sr.sheet_name),
+            escapeCsvCell(sr.row_number),
+            escapeCsvCell(sr.reason),
+            escapeCsvCell(sr.raw_text),
+          ].join(';'),
+        )
+      }
+      fs.writeFileSync(targetPath, `\uFEFF${lines.join('\r\n')}`, 'utf-8')
+      return { rows_exported: detail.skipped_rows.length }
+    }
+
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('Пропущенные строки')
+    ws.columns = [
+      { header: 'Лист', key: 'sheet', width: 22 },
+      { header: 'Строка', key: 'row', width: 10 },
+      { header: 'Причина пропуска', key: 'reason', width: 48 },
+      { header: 'Исходный фрагмент', key: 'raw', width: 40 },
+    ]
+    ws.getRow(1).font = { bold: true }
+    for (const sr of detail.skipped_rows) {
+      ws.addRow({
+        sheet: sr.sheet_name,
+        row: sr.row_number,
+        reason: sr.reason,
+        raw: sr.raw_text,
+      })
+    }
+    const buf = await wb.xlsx.writeBuffer()
+    fs.writeFileSync(targetPath, Buffer.from(buf as ArrayBuffer))
+    return { rows_exported: detail.skipped_rows.length }
+  }
+
+  public async buildTemplateBuffer(): Promise<Uint8Array> {
+    const catalog = this.equipmentDao.listRegulationCatalog()
+    return buildTemplateV2Buffer(catalog)
+  }
+
+  public async writeTemplateToPath(targetPath: string): Promise<void> {
+    const buf = await this.buildTemplateBuffer()
+    fs.writeFileSync(targetPath, Buffer.from(buf))
   }
 
   public listLogs(): UploadLogSummaryDto[] {

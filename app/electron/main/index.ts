@@ -96,7 +96,15 @@ async function bootstrap(): Promise<void> {
 
   const services = {
     access: new AccessService(accessDao, rbac, dbPath),
-    equipment: new EquipmentService(db, equipmentDao, measurementDao, accessDao, rbac, recalc),
+    equipment: new EquipmentService(
+      db,
+      equipmentDao,
+      measurementDao,
+      accessDao,
+      rbac,
+      recalc,
+      dictionaryDao,
+    ),
     measurement: new MeasurementService(equipmentDao, measurementDao, dictionaryDao, accessDao, rbac, recalc),
     dictionary: new DictionaryService(dictionaryDao, accessDao, rbac, recalc),
     excelImport: new ExcelImportService(db, equipmentDao, measurementDao, dictionaryDao, accessDao, rbac, recalc),

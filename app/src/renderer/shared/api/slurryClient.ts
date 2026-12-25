@@ -1,11 +1,16 @@
 import type {
+  ActionCode,
   AdGroupMappingDto,
   AppErrorDto,
   AuthStateDto,
   CriticalityGroupDto,
   CriticalityLevelDto,
+  DeleteUploadPreviewDto,
+  DeleteUploadResultDto,
   EquipmentTreeDto,
+  ExcelImportMode,
   FeatureWearFactorDto,
+  MatrixFilterKey,
   MatrixOverviewDto,
   PipePassportDto,
   ScopeLevel,
@@ -14,6 +19,7 @@ import type {
   UserDto,
   UserRole,
   WearConfigDto,
+  WearSectorPointOverrideDto,
   WearSectorProfileDto,
   WearSettingsDto,
 } from '@domain/types'
@@ -54,7 +60,10 @@ async function call<T>(channel: string, payload?: unknown): Promise<T> {
   const res = await window.slurryApi.invoke<T>(channel, payload)
   if (!res.ok) {
     throw new ClientApiError(
-      res.error ?? { code: 'INTERNAL_ERROR', message: 'Неизвестная ошибка при обращении к данным.' },
+      res.error ?? {
+        code: 'INTERNAL_ERROR',
+        message: 'Неизвестная ошибка при обращении к данным.',
+      },
     )
   }
   return res.data as T
@@ -72,9 +81,11 @@ export const slurryClient = {
     call<AdGroupMappingDto>('auth:updateAdGroupMapping', { id, role }),
 
   getMatrixOverview: (params?: {
-    filter?: 'all' | 'replace' | 'turn' | 'approaching' | 'deviation' | 'historical'
+    filter?: MatrixFilterKey
     search?: string
-    sort_by?: 'criticality' | 'name'
+    show_bandages?: boolean
+    due_month?: string | null
+    due_action?: ActionCode | null
   }) => call<MatrixOverviewDto>('matrix:getOverview', params),
 
   getPipePassport: (pipe_id: number) => call<PipePassportDto>('pipe:getPassport', { pipe_id }),
@@ -119,6 +130,9 @@ export const slurryClient = {
     label: string
     group_code: 'К-1' | 'К-2' | 'К-3'
     length_m: number | null
+    latitude?: string | null
+    longitude?: string | null
+    custom_period_months?: number | null
     is_corner: boolean
     is_crossing: boolean
     is_bandage: boolean
@@ -156,10 +170,22 @@ export const slurryClient = {
     file_path: string
     overwrite_manual: boolean
     auto_create_pipelines: boolean
+    import_mode?: ExcelImportMode
   }) => call<UploadReportDto>('import:runExcelImport', input),
   getUploadLogs: () => call<UploadLogSummaryDto[]>('import:getLogs'),
   getUploadLogDetail: (upload_log_id: number) =>
     call<UploadReportDto | null>('import:getLogDetail', { upload_log_id }),
+  previewDeleteUpload: (upload_log_id: number) =>
+    call<DeleteUploadPreviewDto>('import:previewDeleteUpload', { upload_log_id }),
+  deleteUpload: (upload_log_id: number) =>
+    call<DeleteUploadResultDto>('import:deleteUpload', { upload_log_id }),
+  exportSkippedRows: (upload_log_id: number, format: 'xlsx' | 'csv') =>
+    call<{ canceled: boolean; saved_path?: string; rows_exported?: number }>(
+      'import:exportSkippedRows',
+      { upload_log_id, format },
+    ),
+  downloadTemplate: () =>
+    call<{ canceled: boolean; saved_path?: string }>('import:downloadTemplate'),
 
   getWearConfig: () => call<WearConfigDto>('dict:getWearConfig'),
   saveWearConfig: (input: {
@@ -167,6 +193,7 @@ export const slurryClient = {
     settings: WearSettingsDto
     sectors: Omit<WearSectorProfileDto, 'id'>[]
     feature_factors: FeatureWearFactorDto[]
+    point_overrides?: WearSectorPointOverrideDto[]
   }) => call<{ recalculated_pipes: number }>('dict:saveWearConfig', input),
 
   getThresholds: () =>

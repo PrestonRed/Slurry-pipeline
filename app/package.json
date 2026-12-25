@@ -1,8 +1,8 @@
 {
   "name": "slurry-pipeline-portable",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Портативное приложение контроля и прогнозирования износа пульповодов (MVP)",
+  "description": "Портативное приложение контроля и прогнозирования износа пульповодов (v2)",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",

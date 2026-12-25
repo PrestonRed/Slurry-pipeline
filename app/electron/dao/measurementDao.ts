@@ -1,10 +1,13 @@
 import { computePointAngle } from '../../src/domain/calcEngine'
 import type {
+  ActionCode,
+  DeleteUploadPreviewDto,
   DeviationDirection,
   MeasurementDto,
   PerPointRateDto,
   PipeStatusCode,
   PipeStatusDto,
+  ProjectedPointDto,
   RepairRecordDto,
   RepairType,
   UploadLogSummaryDto,
@@ -38,6 +41,7 @@ export class MeasurementDao {
     raw_date_label: string
     repair_type: RepairType
     note: string
+    created_by_upload_log_id?: number | null
   }): void {
     const existing = this.db.get<{ id: number }>(
       'SELECT id FROM repair_records WHERE pipe_id = ? AND raw_date_label = ?',
@@ -45,8 +49,16 @@ export class MeasurementDao {
     )
     if (existing) return
     this.db.run(
-      'INSERT INTO repair_records (pipe_id, repair_date, raw_date_label, repair_type, note) VALUES (?, ?, ?, ?, ?)',
-      [entry.pipe_id, entry.repair_date, entry.raw_date_label, entry.repair_type, entry.note],
+      `INSERT INTO repair_records (pipe_id, repair_date, raw_date_label, repair_type, note, created_by_upload_log_id)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        entry.pipe_id,
+        entry.repair_date,
+        entry.raw_date_label,
+        entry.repair_type,
+        entry.note,
+        entry.created_by_upload_log_id ?? null,
+      ],
     )
   }
 
@@ -84,7 +96,9 @@ export class MeasurementDao {
             edited_at: p.edited_at === null ? null : String(p.edited_at),
             deviation_mm: p.deviation_mm === null ? null : Number(p.deviation_mm),
             deviation_direction:
-              p.deviation_direction === null ? null : (String(p.deviation_direction) as DeviationDirection),
+              p.deviation_direction === null
+                ? null
+                : (String(p.deviation_direction) as DeviationDirection),
             rate_mm_per_year: rateObj ? rateObj.rate_mm_per_year : null,
           }
         })
@@ -131,7 +145,10 @@ export class MeasurementDao {
     upload_log_id?: number | null
     protect_from_import?: boolean
     created_by: string
-  }): { measurement_id: number; overwritten_manual_points: { point_index: number; prev: number | null; next: number | null }[] } {
+  }): {
+    measurement_id: number
+    overwritten_manual_points: { point_index: number; prev: number | null; next: number | null }[]
+  } {
     const valid = input.points.filter((v): v is number => v !== null)
     const minT = valid.length > 0 ? Math.min(...valid) : null
     const now = new Date().toISOString()
@@ -291,16 +308,29 @@ export class MeasurementDao {
   public savePipeStatus(status: PipeStatusDto): void {
     this.db.run(
       `INSERT INTO pipe_statuses
-        (pipe_id, status_code, recommendation, due_date, remaining_months, min_thickness_mm,
-         calc_mode, calc_mode_label, effective_rate_text, per_point_rates_json,
-         is_approaching, has_deviation, deviation_summary, warnings_json, turn_aligned, recalculated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (pipe_id, reference_date, status_code, is_emergency, has_negative_dynamics,
+         approaching_action, next_action_code, recommendation, due_date, due_date_iso,
+         remaining_months, min_thickness_mm, limiting_point_index, last_measured_at,
+         last_measured_min_mm, projected_points_json, calc_mode, calc_mode_label,
+         effective_rate_text, per_point_rates_json, is_approaching, has_deviation,
+         deviation_summary, warnings_json, turn_aligned, recalculated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(pipe_id) DO UPDATE SET
+         reference_date = excluded.reference_date,
          status_code = excluded.status_code,
+         is_emergency = excluded.is_emergency,
+         has_negative_dynamics = excluded.has_negative_dynamics,
+         approaching_action = excluded.approaching_action,
+         next_action_code = excluded.next_action_code,
          recommendation = excluded.recommendation,
          due_date = excluded.due_date,
+         due_date_iso = excluded.due_date_iso,
          remaining_months = excluded.remaining_months,
          min_thickness_mm = excluded.min_thickness_mm,
+         limiting_point_index = excluded.limiting_point_index,
+         last_measured_at = excluded.last_measured_at,
+         last_measured_min_mm = excluded.last_measured_min_mm,
+         projected_points_json = excluded.projected_points_json,
          calc_mode = excluded.calc_mode,
          calc_mode_label = excluded.calc_mode_label,
          effective_rate_text = excluded.effective_rate_text,
@@ -313,11 +343,21 @@ export class MeasurementDao {
          recalculated_at = excluded.recalculated_at`,
       [
         status.pipe_id,
+        status.reference_date,
         status.status_code,
+        status.is_emergency ? 1 : 0,
+        status.has_negative_dynamics ? 1 : 0,
+        status.approaching_action,
+        status.next_action_code,
         status.recommendation,
         status.due_date,
+        status.due_date_iso,
         status.remaining_months,
         status.min_thickness_mm,
+        status.limiting_point_index,
+        status.last_measured_at,
+        status.last_measured_min_mm,
+        JSON.stringify(status.projected_points),
         status.calc_mode,
         status.calc_mode_label,
         status.effective_rate_text,
@@ -332,17 +372,57 @@ export class MeasurementDao {
     )
   }
 
+  public listStalePipeIds(todayIso: string): number[] {
+    return this.db
+      .all<{ id: number }>(
+        `SELECT p.id
+           FROM pipes p
+           LEFT JOIN pipe_statuses s ON s.pipe_id = p.id
+          WHERE s.pipe_id IS NULL OR s.reference_date <> ?`,
+        [todayIso],
+      )
+      .map((r) => Number(r.id))
+  }
+
   public getPipeStatusMap(): Map<number, PipeStatusDto> {
     const map = new Map<number, PipeStatusDto>()
     const rows = this.db.all<Record<string, unknown>>('SELECT * FROM pipe_statuses')
     for (const r of rows) {
       map.set(Number(r.pipe_id), {
         pipe_id: Number(r.pipe_id),
+        reference_date: String(r.reference_date ?? '1970-01-01'),
         status_code: String(r.status_code) as PipeStatusCode,
+        is_emergency: Boolean(r.is_emergency),
+        has_negative_dynamics: Boolean(r.has_negative_dynamics),
+        approaching_action:
+          r.approaching_action === null || r.approaching_action === undefined
+            ? null
+            : (String(r.approaching_action) as ActionCode),
+        next_action_code:
+          r.next_action_code === null || r.next_action_code === undefined
+            ? null
+            : (String(r.next_action_code) as ActionCode),
         recommendation: String(r.recommendation),
         due_date: String(r.due_date),
+        due_date_iso:
+          r.due_date_iso === null || r.due_date_iso === undefined ? null : String(r.due_date_iso),
         remaining_months: r.remaining_months === null ? null : Number(r.remaining_months),
         min_thickness_mm: r.min_thickness_mm === null ? null : Number(r.min_thickness_mm),
+        limiting_point_index:
+          r.limiting_point_index === null || r.limiting_point_index === undefined
+            ? null
+            : Number(r.limiting_point_index),
+        last_measured_at:
+          r.last_measured_at === null || r.last_measured_at === undefined
+            ? null
+            : String(r.last_measured_at),
+        last_measured_min_mm:
+          r.last_measured_min_mm === null || r.last_measured_min_mm === undefined
+            ? null
+            : Number(r.last_measured_min_mm),
+        projected_points: JSON.parse(
+          String(r.projected_points_json || '[]'),
+        ) as ProjectedPointDto[],
         calc_mode: String(r.calc_mode) as PipeStatusDto['calc_mode'],
         calc_mode_label: String(r.calc_mode_label),
         effective_rate_text: String(r.effective_rate_text),
@@ -356,6 +436,14 @@ export class MeasurementDao {
       })
     }
     return map
+  }
+
+  public listPipesMeasuredInYear(yearStr: string): Set<number> {
+    const rows = this.db.all<{ pipe_id: number }>(
+      `SELECT DISTINCT pipe_id FROM measurements WHERE substr(measured_at, 1, 4) = ?`,
+      [yearStr],
+    )
+    return new Set(rows.map((r) => Number(r.pipe_id)))
   }
 
   public insertUploadLog(report: Omit<UploadReportDto, 'id'>): number {
@@ -384,6 +472,150 @@ export class MeasurementDao {
       ],
     )
     return res.lastInsertRowid
+  }
+
+  public updateUploadLog(id: number, report: Omit<UploadReportDto, 'id'>): void {
+    this.db.run(
+      `UPDATE upload_logs
+          SET status = ?, sheets_processed = ?, sheets_skipped = ?, rows_loaded = ?,
+              rows_skipped = ?, deviations_count = ?, overwritten_edits_count = ?, report_json = ?
+        WHERE id = ?`,
+      [
+        report.status,
+        report.sheets_processed,
+        report.sheets_skipped,
+        report.rows_loaded,
+        report.rows_skipped,
+        report.deviations_count,
+        report.overwritten_edits_count,
+        JSON.stringify({
+          sheets: report.sheets,
+          skipped_rows: report.skipped_rows,
+          deviations: report.deviations,
+          overwritten_edits: report.overwritten_edits,
+        }),
+        id,
+      ],
+    )
+  }
+
+  public previewDeleteUpload(uploadLogId: number): DeleteUploadPreviewDto | null {
+    const log = this.db.get<{ id: number; file_name: string }>(
+      'SELECT id, file_name FROM upload_logs WHERE id = ?',
+      [uploadLogId],
+    )
+    if (!log) return null
+
+    const mRow = this.db.get<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM measurements WHERE upload_log_id = ?',
+      [uploadLogId],
+    )
+    const measurementsToDelete = Number(mRow?.cnt ?? 0)
+
+    const pipesToDeleteRows = this.db.all<{ id: number }>(
+      `SELECT id FROM pipes
+        WHERE created_by_upload_log_id = ?
+          AND id NOT IN (
+            SELECT DISTINCT pipe_id FROM measurements
+             WHERE upload_log_id IS NULL OR upload_log_id <> ?
+          )`,
+      [uploadLogId, uploadLogId],
+    )
+    const deletePipeIds = new Set(pipesToDeleteRows.map((r) => Number(r.id)))
+
+    const affectedRows = this.db.all<{ pipe_id: number }>(
+      `SELECT DISTINCT pipe_id FROM measurements WHERE upload_log_id = ?
+       UNION
+       SELECT DISTINCT pipe_id FROM repair_records WHERE created_by_upload_log_id = ?`,
+      [uploadLogId, uploadLogId],
+    )
+    const pipesToRecalculate = affectedRows.filter((r) => !deletePipeIds.has(Number(r.pipe_id))).length
+
+    const manualRows = this.db.all<{ label: string; cnt: number }>(
+      `SELECT p.label, COUNT(mp.id) AS cnt
+         FROM measurement_points mp
+         JOIN measurements m ON m.id = mp.measurement_id
+         JOIN pipes p ON p.id = m.pipe_id
+        WHERE m.upload_log_id = ? AND mp.is_manual_edit = 1
+        GROUP BY p.id, p.label
+        ORDER BY p.id`,
+      [uploadLogId],
+    )
+    const manualEditsAffected = manualRows.reduce((s, r) => s + Number(r.cnt), 0)
+
+    return {
+      upload_log_id: uploadLogId,
+      file_name: String(log.file_name),
+      measurements_to_delete: measurementsToDelete,
+      pipes_to_delete: deletePipeIds.size,
+      pipes_to_recalculate: pipesToRecalculate,
+      manual_edits_affected: manualEditsAffected,
+      sample_manual_pipes: manualRows.slice(0, 8).map((r) => String(r.label)),
+    }
+  }
+
+  public executeDeleteUpload(uploadLogId: number): {
+    deleted_measurements: number
+    deleted_pipes: number
+    affected_remaining_pipe_ids: number[]
+  } | null {
+    const log = this.db.get<{ id: number }>('SELECT id FROM upload_logs WHERE id = ?', [uploadLogId])
+    if (!log) return null
+
+    return this.db.transaction(() => {
+      const affected = new Set<number>(
+        this.db
+          .all<{ pipe_id: number }>(
+            `SELECT DISTINCT pipe_id FROM measurements WHERE upload_log_id = ?
+             UNION
+             SELECT DISTINCT pipe_id FROM repair_records WHERE created_by_upload_log_id = ?`,
+            [uploadLogId, uploadLogId],
+          )
+          .map((r) => Number(r.pipe_id)),
+      )
+
+      const delM = this.db.run('DELETE FROM measurements WHERE upload_log_id = ?', [uploadLogId])
+      this.db.run('DELETE FROM repair_records WHERE created_by_upload_log_id = ?', [uploadLogId])
+
+      const orphanPipes = this.db.all<{ id: number }>(
+        `SELECT id FROM pipes
+          WHERE created_by_upload_log_id = ?
+            AND id NOT IN (SELECT DISTINCT pipe_id FROM measurements)`,
+        [uploadLogId],
+      )
+      for (const p of orphanPipes) {
+        this.db.run('DELETE FROM pipes WHERE id = ?', [p.id])
+        affected.delete(Number(p.id))
+      }
+
+      // Prune empty pickets / lines / auto-created pipelines created solely by this upload
+      this.db.run(
+        `DELETE FROM pickets
+          WHERE created_by_upload_log_id = ?
+            AND id NOT IN (SELECT DISTINCT picket_id FROM pipes)`,
+        [uploadLogId],
+      )
+      this.db.run(
+        `DELETE FROM lines
+          WHERE created_by_upload_log_id = ?
+            AND id NOT IN (SELECT DISTINCT line_id FROM pickets)`,
+        [uploadLogId],
+      )
+      this.db.run(
+        `DELETE FROM pipelines
+          WHERE created_by_upload_log_id = ? AND is_auto_created = 1
+            AND id NOT IN (SELECT DISTINCT pipeline_id FROM lines)`,
+        [uploadLogId],
+      )
+
+      this.db.run('DELETE FROM upload_logs WHERE id = ?', [uploadLogId])
+
+      return {
+        deleted_measurements: delM.changes,
+        deleted_pipes: orphanPipes.length,
+        affected_remaining_pipe_ids: Array.from(affected),
+      }
+    })
   }
 
   public listUploadLogs(): UploadLogSummaryDto[] {

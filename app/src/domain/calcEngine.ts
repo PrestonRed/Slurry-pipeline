@@ -1,26 +1,58 @@
 import {
+  addMonthsFormatted,
+  addMonthsIso,
+  alignPointIndexAfterTurn,
+  computeOlsSlopePerMonth,
+  computePointAngle,
+  currentLocalDateIso,
+  detectNegativeDynamics,
+  evaluateForecastDeviation,
+  formatMonthRuFromIso,
+  getFeatureMultiplier,
+  getSectorFactor,
+  hasConsecutiveCalendarYears,
+  monthsBetween,
+  resolvePointFactor,
+  validateSectorsCoverage,
+  type CalcMeasurementSeriesItem,
+  type DeviationCheckResult,
+} from './calcGeometry'
+import {
   CALC_MODE,
   DEVIATION_DIRECTION,
   PIPE_STATUS,
   REPAIR_TYPE,
+  type ActionCode,
   type CriticalityGroupDto,
-  type DeviationDirection,
   type FeatureWearFactorDto,
   type PerPointRateDto,
   type PipeStatusCode,
   type PipeStatusDto,
+  type ProjectedPointDto,
   type RepairRecordDto,
+  type WearSectorPointOverrideDto,
   type WearSectorProfileDto,
   type WearSettingsDto,
 } from './types'
 
-const DAYS_PER_MONTH = 30.44
-
-export interface CalcMeasurementSeriesItem {
-  id: number
-  measured_at: string // YYYY-MM-DD
-  points_count: number
-  points: (number | null)[] // 0-based array matching point_index 1..N
+export {
+  addMonthsFormatted,
+  addMonthsIso,
+  alignPointIndexAfterTurn,
+  computeOlsSlopePerMonth,
+  computePointAngle,
+  currentLocalDateIso,
+  detectNegativeDynamics,
+  evaluateForecastDeviation,
+  formatMonthRuFromIso,
+  getFeatureMultiplier,
+  getSectorFactor,
+  hasConsecutiveCalendarYears,
+  monthsBetween,
+  resolvePointFactor,
+  validateSectorsCoverage,
+  type CalcMeasurementSeriesItem,
+  type DeviationCheckResult,
 }
 
 export interface CalcPipeInput {
@@ -35,211 +67,63 @@ export interface CalcPipeInput {
   thresholds: CriticalityGroupDto
   settings: WearSettingsDto
   sectors: WearSectorProfileDto[]
+  point_overrides?: WearSectorPointOverrideDto[]
   feature_factors: FeatureWearFactorDto[]
   repairs: RepairRecordDto[]
   measurements: CalcMeasurementSeriesItem[]
   reference_date: string // YYYY-MM-DD ("today" or evaluation date)
 }
 
-export interface DeviationCheckResult {
-  point_index: number
-  forecast_mm: number
-  actual_mm: number
-  deviation_mm: number
-  direction: DeviationDirection
-}
-
-function parseIsoDateMs(iso: string): number {
-  const [y, m, d] = iso.slice(0, 10).split('-').map(Number)
-  return Date.UTC(y, (m || 1) - 1, d || 1)
-}
-
-export function monthsBetween(fromIso: string, toIso: string): number {
-  const diffDays = (parseIsoDateMs(toIso) - parseIsoDateMs(fromIso)) / 86_400_000
-  return diffDays / DAYS_PER_MONTH
-}
-
-export function addMonthsFormatted(baseIso: string, addMonths: number): string {
-  const dt = new Date(parseIsoDateMs(baseIso))
-  const totalMonths = dt.getUTCFullYear() * 12 + dt.getUTCMonth() + Math.max(0, Math.round(addMonths))
-  const year = Math.floor(totalMonths / 12)
-  const month = (totalMonths % 12) + 1
-  return `${String(month).padStart(2, '0')}.${year}`
-}
-
-/**
- * CR-1: Computes clockwise angle (0..360 deg from 12 o'clock) for 1-based point index.
- */
-export function computePointAngle(
-  pointIndex1Based: number,
-  pointsCount: number,
-  settings: WearSettingsDto,
-): number {
-  const step = 360 / Math.max(1, pointsCount)
-  const offset =
-    settings.angular_offset_mode === 'half_step' ? 0.5 * step : settings.custom_offset_deg
-  const raw = ((pointIndex1Based - 1) * step + offset) % 360
-  return Number((raw < 0 ? raw + 360 : raw).toFixed(2))
-}
-
-/**
- * CR-2: Resolves sector wear multiplier for angle in [0, 360).
- * Supports wrap-around sectors such as [315, 45).
- */
-export function getSectorFactor(angleDeg: number, sectors: WearSectorProfileDto[]): number {
-  if (sectors.length === 0) return 1.0
-  const norm = ((angleDeg % 360) + 360) % 360
-  for (const sector of sectors) {
-    const start = ((sector.start_deg % 360) + 360) % 360
-    const end = ((sector.end_deg % 360) + 360) % 360
-    if (start === end) return sector.factor
-    if (start < end) {
-      if (norm >= start && norm < end) return sector.factor
-    } else {
-      // Wrap around 360 -> 0 (e.g., 315..45)
-      if (norm >= start || norm < end) return sector.factor
-    }
+function makeBaseStatus(pipeId: number, referenceDate: string, nowIso: string): PipeStatusDto {
+  return {
+    pipe_id: pipeId,
+    reference_date: referenceDate,
+    status_code: PIPE_STATUS.NODATA,
+    is_emergency: false,
+    has_negative_dynamics: false,
+    approaching_action: null,
+    next_action_code: null,
+    recommendation: 'Нет данных замера',
+    due_date: '—',
+    due_date_iso: null,
+    remaining_months: null,
+    min_thickness_mm: null,
+    limiting_point_index: null,
+    last_measured_at: null,
+    last_measured_min_mm: null,
+    projected_points: [],
+    calc_mode: CALC_MODE.NONE,
+    calc_mode_label: 'Нет замеров',
+    effective_rate_text: '—',
+    per_point_rates: [],
+    is_approaching: false,
+    has_deviation: false,
+    deviation_summary: '',
+    warnings: [],
+    turn_aligned: false,
+    recalculated_at: nowIso,
   }
-  return 1.0
 }
 
 /**
- * CR-5: Multiplies all active feature factors (corner, crossing, etc.).
- */
-export function getFeatureMultiplier(
-  flags: { is_corner: boolean; is_crossing: boolean },
-  featureFactors: FeatureWearFactorDto[],
-): number {
-  let mult = 1.0
-  for (const ff of featureFactors) {
-    if (ff.feature_key === 'is_corner' && flags.is_corner) {
-      mult *= ff.factor
-    } else if (ff.feature_key === 'is_crossing' && flags.is_crossing) {
-      mult *= ff.factor
-    }
-  }
-  return mult
-}
-
-/**
- * CR-6: Maps a 1-based point index before a 180-degree turn to its post-turn index.
- * Formula: j = ((i - 1 + N / 2) mod N) + 1.
- */
-export function alignPointIndexAfterTurn(pointIndex1Based: number, pointsCount: number): number {
-  return ((pointIndex1Based - 1 + pointsCount / 2) % pointsCount) + 1
-}
-
-/**
- * CR-6: Computes OLS linear regression slope (mm / month) for (x=months, y=thickness) pairs.
- */
-export function computeOlsSlopePerMonth(samples: { xMonths: number; yThickness: number }[]): number | null {
-  const n = samples.length
-  if (n < 2) return null
-  let sumX = 0
-  let sumY = 0
-  for (const s of samples) {
-    sumX += s.xMonths
-    sumY += s.yThickness
-  }
-  const meanX = sumX / n
-  const meanY = sumY / n
-  let num = 0
-  let den = 0
-  for (const s of samples) {
-    const dx = s.xMonths - meanX
-    num += dx * (s.yThickness - meanY)
-    den += dx * dx
-  }
-  if (Math.abs(den) < 1e-9) return null
-  return num / den
-}
-
-function hasConsecutiveCalendarYears(datesIso: string[], minYears: number): boolean {
-  const years = Array.from(new Set(datesIso.map((d) => Number(d.slice(0, 4))))).toSorted(
-    (a, b) => a - b,
-  )
-  if (years.length < minYears) return false
-  let streak = 1
-  for (let i = 1; i < years.length; i += 1) {
-    if (years[i] === years[i - 1] + 1) {
-      streak += 1
-      if (streak >= minYears) return true
-    } else {
-      streak = 1
-    }
-  }
-  return streak >= minYears
-}
-
-/**
- * CR-4: Evaluates adequacy deviations between previous measurement forecast and new measurement actuals.
- */
-export function evaluateForecastDeviation(
-  previous: CalcMeasurementSeriesItem,
-  current: CalcMeasurementSeriesItem,
-  perPointRates: PerPointRateDto[],
-  settings: WearSettingsDto,
-): DeviationCheckResult[] {
-  const elapsedMonths = monthsBetween(previous.measured_at, current.measured_at)
-  if (elapsedMonths <= 0) return []
-
-  const results: DeviationCheckResult[] = []
-  const count = Math.min(previous.points.length, current.points.length)
-  for (let idx = 0; idx < count; idx += 1) {
-    const prevVal = previous.points[idx]
-    const currVal = current.points[idx]
-    if (prevVal === null || currVal === null) continue
-
-    const rateInfo = perPointRates.find((r) => r.point_index === idx + 1)
-    const rateYear = rateInfo?.rate_mm_per_year ?? 4.5
-    const forecast = Math.max(0, prevVal - (rateYear / 12) * elapsedMonths)
-    const delta = Number((currVal - forecast).toFixed(2))
-    const absDelta = Math.abs(delta)
-    const pctDelta = forecast > 0.01 ? (absDelta / forecast) * 100 : absDelta > 0 ? 100 : 0
-
-    if (absDelta > settings.deviation_threshold_mm || pctDelta > settings.deviation_threshold_pct) {
-      results.push({
-        point_index: idx + 1,
-        forecast_mm: Number(forecast.toFixed(2)),
-        actual_mm: Number(currVal.toFixed(2)),
-        deviation_mm: delta,
-        direction: delta < 0 ? DEVIATION_DIRECTION.FASTER : DEVIATION_DIRECTION.HIGHER,
-      })
-    }
-  }
-  return results
-}
-
-/**
- * Core deterministic evaluator for a single pipe (FR-7 + CR-1..CR-6).
+ * Core deterministic evaluator for a single pipe (FR-7 + CR-1..CR-6 + FR-036..FR-054).
  */
 export function evaluatePipeStatus(input: CalcPipeInput): PipeStatusDto {
   const nowIso = new Date().toISOString()
+  const refDate = input.reference_date || currentLocalDateIso()
+  const refMonthIso = addMonthsIso(refDate, 0)
   const warnings: string[] = []
+  const pointOverrides = input.point_overrides ?? []
 
   // Special non-pipe rows (bandage / angle marker)
   if (input.is_bandage || input.is_angle_marker) {
     return {
-      pipe_id: input.pipe_id,
-      status_code: PIPE_STATUS.NODATA,
+      ...makeBaseStatus(input.pipe_id, refDate, nowIso),
       recommendation: input.is_bandage ? 'Соединение (без замеров)' : 'Угловой маркер',
-      due_date: '—',
-      remaining_months: null,
-      min_thickness_mm: null,
-      calc_mode: CALC_MODE.NONE,
       calc_mode_label: 'Не рассчитывается',
-      effective_rate_text: '—',
-      per_point_rates: [],
-      is_approaching: false,
-      has_deviation: false,
-      deviation_summary: '',
-      warnings: [],
-      turn_aligned: false,
-      recalculated_at: nowIso,
     }
   }
 
-  // Sort repairs chronologically by repair_date
   const datedRepairs = input.repairs
     .filter((r) => Boolean(r.repair_date))
     .toSorted((a, b) => (a.repair_date ?? '').localeCompare(b.repair_date ?? ''))
@@ -254,57 +138,49 @@ export function evaluatePipeStatus(input: CalcPipeInput): PipeStatusDto {
       (!lastInstall?.repair_date || (r.repair_date ?? '') >= lastInstall.repair_date),
   )
 
-  // FR-7.8: Non-measurable pipe -> always periodic replacement from last installation date
+  // FR-7.8: Non-measurable pipe -> periodic replacement from last installation date
   if (!input.is_measurable) {
     const periodMonths =
       input.custom_period_months ?? input.thresholds.non_measurable_period_months
     if (!lastInstall?.repair_date) {
       return {
-        pipe_id: input.pipe_id,
+        ...makeBaseStatus(input.pipe_id, refDate, nowIso),
         status_code: PIPE_STATUS.REPLACE,
+        next_action_code: 'replace',
         recommendation: 'Заменить трубу (нет даты монтажа)',
-        due_date: 'Срочно',
+        due_date_iso: refMonthIso,
+        due_date: formatMonthRuFromIso(refMonthIso),
         remaining_months: 0,
-        min_thickness_mm: null,
         calc_mode: CALC_MODE.PERIODIC,
         calc_mode_label: 'По периодичности (не измеряется)',
         effective_rate_text: `${periodMonths} мес. от монтажа`,
-        per_point_rates: [],
-        is_approaching: false,
-        has_deviation: false,
-        deviation_summary: '',
         warnings: ['Не указана дата монтажа для неизмеряемой трубы.'],
-        turn_aligned: false,
-        recalculated_at: nowIso,
       }
     }
 
-    const elapsed = monthsBetween(lastInstall.repair_date, input.reference_date)
+    const elapsed = monthsBetween(lastInstall.repair_date, refDate)
     const remaining = Math.max(0, Math.floor(periodMonths - elapsed))
-    const dueDate = remaining <= 0 ? 'Просрочено' : addMonthsFormatted(lastInstall.repair_date, periodMonths)
+    const dueIso = addMonthsIso(lastInstall.repair_date, periodMonths)
     const statusCode: PipeStatusCode = remaining <= 0 ? PIPE_STATUS.REPLACE : PIPE_STATUS.OPERATE
+    const isApproaching =
+      statusCode === PIPE_STATUS.OPERATE && remaining <= input.thresholds.alert_horizon_months
 
     return {
-      pipe_id: input.pipe_id,
+      ...makeBaseStatus(input.pipe_id, refDate, nowIso),
       status_code: statusCode,
+      approaching_action: isApproaching ? 'replace' : null,
+      next_action_code: 'replace',
       recommendation:
         statusCode === PIPE_STATUS.REPLACE
           ? 'Заменить трубу (по периодичности)'
           : 'Продолжить (по периодичности)',
-      due_date: dueDate,
+      due_date_iso: dueIso,
+      due_date: formatMonthRuFromIso(dueIso),
       remaining_months: remaining,
-      min_thickness_mm: null,
       calc_mode: CALC_MODE.PERIODIC,
       calc_mode_label: 'По периодичности (не измеряется)',
       effective_rate_text: `${periodMonths} мес. от монтажа`,
-      per_point_rates: [],
-      is_approaching:
-        statusCode === PIPE_STATUS.OPERATE && remaining <= input.thresholds.alert_horizon_months,
-      has_deviation: false,
-      deviation_summary: '',
-      warnings: [],
-      turn_aligned: false,
-      recalculated_at: nowIso,
+      is_approaching: isApproaching,
     }
   }
 
@@ -319,47 +195,29 @@ export function evaluatePipeStatus(input: CalcPipeInput): PipeStatusDto {
   const latest = relevantMeasurements.at(-1)
   if (!latest) {
     return {
-      pipe_id: input.pipe_id,
-      status_code: PIPE_STATUS.NODATA,
-      recommendation: 'Нет данных замера',
-      due_date: '—',
-      remaining_months: null,
-      min_thickness_mm: null,
-      calc_mode: CALC_MODE.NONE,
-      calc_mode_label: 'Нет замеров',
+      ...makeBaseStatus(input.pipe_id, refDate, nowIso),
       effective_rate_text: `${input.cascade_rate_mm_year.toFixed(2)} мм/год`,
-      per_point_rates: [],
-      is_approaching: false,
-      has_deviation: false,
-      deviation_summary: '',
-      warnings: [],
-      turn_aligned: false,
-      recalculated_at: nowIso,
     }
   }
 
   const validLatestValues = latest.points.filter((v): v is number => v !== null)
   if (validLatestValues.length === 0) {
     return {
-      pipe_id: input.pipe_id,
+      ...makeBaseStatus(input.pipe_id, refDate, nowIso),
       status_code: PIPE_STATUS.REPLACE,
+      next_action_code: 'replace',
       recommendation: 'Заменить трубу (все точки «Нет доступа»)',
-      due_date: 'Срочно',
+      due_date_iso: refMonthIso,
+      due_date: formatMonthRuFromIso(refMonthIso),
       remaining_months: 0,
-      min_thickness_mm: null,
-      calc_mode: CALC_MODE.NONE,
+      last_measured_at: latest.measured_at,
       calc_mode_label: 'Нет доступных точек замера',
       effective_rate_text: 'Все точки «Нет доступа»',
-      per_point_rates: [],
-      is_approaching: false,
-      has_deviation: false,
-      deviation_summary: '',
       warnings: ['Все контрольные точки последнего замера имеют статус «Нет доступа».'],
-      turn_aligned: false,
-      recalculated_at: nowIso,
     }
   }
 
+  const lastMeasuredMinMm = Number(Math.min(...validLatestValues).toFixed(2))
   const pointsCount = latest.points_count || latest.points.length
   const featureMult = getFeatureMultiplier(
     { is_corner: input.is_corner, is_crossing: input.is_crossing },
@@ -424,7 +282,7 @@ export function evaluatePipeStatus(input: CalcPipeInput): PipeStatusDto {
 
   for (let i = 1; i <= pointsCount; i += 1) {
     const angle = computePointAngle(i, pointsCount, input.settings)
-    const sectorFactor = getSectorFactor(angle, input.sectors)
+    const sectorFactor = resolvePointFactor(i, pointsCount, angle, input.sectors, pointOverrides)
     const normativeRate = Number(
       (input.cascade_rate_mm_year * featureMult * sectorFactor).toFixed(4),
     )
@@ -486,30 +344,57 @@ export function evaluatePipeStatus(input: CalcPipeInput): PipeStatusDto {
     )
   }
 
-  // Forecast thickness on reference_date for each measured point
-  const monthsSinceLatest = Math.max(0, monthsBetween(latest.measured_at, input.reference_date))
-  const projectedPoints: { pointIndex: number; tNow: number; rateYear: number }[] = []
+  // Forecast thickness on reference_date for each control point (FR-045, FR-046)
+  const monthsSinceLatest = Math.max(0, monthsBetween(latest.measured_at, refDate))
+  const projectedPointsDto: ProjectedPointDto[] = []
+  const measuredProjected: { pointIndex: number; factVal: number; tNow: number; rateYear: number }[] = []
 
   for (let i = 1; i <= pointsCount; i += 1) {
-    const val = latest.points[i - 1]
-    if (val === null || val === undefined) continue
+    const angle = perPointRates[i - 1]?.angle_deg ?? computePointAngle(i, pointsCount, input.settings)
     const rateYear = perPointRates[i - 1]?.rate_mm_per_year ?? input.cascade_rate_mm_year
+    const val = latest.points[i - 1]
+    if (val === null || val === undefined) {
+      projectedPointsDto.push({
+        point_index: i,
+        angle_deg: angle,
+        fact_mm: null,
+        rate_mm_per_year: Number(rateYear.toFixed(2)),
+        forecast_mm: null,
+      })
+      continue
+    }
     const tNow = Math.max(0, Number((val - (rateYear / 12) * monthsSinceLatest).toFixed(2)))
-    projectedPoints.push({ pointIndex: i, tNow, rateYear })
+    projectedPointsDto.push({
+      point_index: i,
+      angle_deg: angle,
+      fact_mm: Number(val.toFixed(2)),
+      rate_mm_per_year: Number(rateYear.toFixed(2)),
+      forecast_mm: tNow,
+    })
+    measuredProjected.push({ pointIndex: i, factVal: val, tNow, rateYear })
   }
 
-  const effectiveMinT = Number(Math.min(...projectedPoints.map((p) => p.tNow)).toFixed(2))
+  let limitingPoint = measuredProjected[0]
+  for (const pt of measuredProjected) {
+    if (pt.tNow < limitingPoint.tNow) {
+      limitingPoint = pt
+    }
+  }
+
+  const effectiveMinT = Number(limitingPoint.tNow.toFixed(2))
+  const tEmergency = input.thresholds.emergency_thickness_mm
   const tReplace = input.thresholds.replace_thickness_mm
   const tTurn = input.thresholds.turn_thickness_mm
   const alreadyTurned = turnsAfterInstall.length >= 1
+  const isEmergency = effectiveMinT <= tEmergency
 
-  // Recommendation priority (FR-7.4)
+  // Recommendation priority (FR-7.4 + FR-036)
   let statusCode: PipeStatusCode = PIPE_STATUS.OPERATE
   let recommendation = 'Продолжить эксплуатацию'
 
   if (effectiveMinT <= tReplace) {
     statusCode = PIPE_STATUS.REPLACE
-    recommendation = 'Заменить трубу'
+    recommendation = isEmergency ? 'Аварийная замена трубы' : 'Заменить трубу'
   } else if (effectiveMinT <= tTurn) {
     if (alreadyTurned) {
       statusCode = PIPE_STATUS.REPLACE
@@ -520,43 +405,68 @@ export function evaluatePipeStatus(input: CalcPipeInput): PipeStatusDto {
     }
   }
 
-  // Remaining months to critical replacement threshold across points with V_i > 0
-  const activeRemaining: number[] = []
-  const targetThreshold = statusCode === PIPE_STATUS.OPERATE && !alreadyTurned ? tTurn : tReplace
-  const targetRemaining: number[] = []
+  const nextActionCode: ActionCode =
+    statusCode === PIPE_STATUS.REPLACE || alreadyTurned ? 'replace' : 'turn'
+  const targetThreshold = nextActionCode === 'turn' ? tTurn : tReplace
 
-  for (const pt of projectedPoints) {
+  const activeRemaining: number[] = []
+  const targetRemaining: number[] = []
+  const crossingMonthsFromLatest: number[] = []
+
+  for (const pt of measuredProjected) {
     if (pt.rateYear > 0) {
       const rateMonth = pt.rateYear / 12
-      const remReplace = Math.max(0, Math.floor((pt.tNow - tReplace) / rateMonth))
-      activeRemaining.push(remReplace)
-      const remTarget = Math.max(0, Math.floor((pt.tNow - targetThreshold) / rateMonth))
-      targetRemaining.push(remTarget)
+      activeRemaining.push(Math.max(0, Math.floor((pt.tNow - tReplace) / rateMonth)))
+      targetRemaining.push(Math.max(0, Math.floor((pt.tNow - targetThreshold) / rateMonth)))
+      const fromLatest = Math.floor((pt.factVal - targetThreshold) / rateMonth)
+      crossingMonthsFromLatest.push(Math.max(0, fromLatest))
     }
   }
 
   let remainingMonths: number | null = null
-  let dueDate = '—'
+  let dueDateIso: string | null = null
+  let approachingAction: ActionCode | null = null
 
   if (statusCode === PIPE_STATUS.REPLACE) {
     remainingMonths = 0
-    dueDate = 'Просрочено'
+    if (crossingMonthsFromLatest.length > 0) {
+      const earliest = addMonthsIso(latest.measured_at, Math.min(...crossingMonthsFromLatest))
+      dueDateIso = earliest <= refMonthIso ? earliest : refMonthIso
+    } else {
+      dueDateIso = addMonthsIso(latest.measured_at, 0)
+    }
   } else if (statusCode === PIPE_STATUS.TURN) {
     remainingMonths = activeRemaining.length > 0 ? Math.min(...activeRemaining) : 0
-    dueDate = addMonthsFormatted(input.reference_date, 0)
+    if (crossingMonthsFromLatest.length > 0) {
+      const earliest = addMonthsIso(latest.measured_at, Math.min(...crossingMonthsFromLatest))
+      dueDateIso = earliest <= refMonthIso ? earliest : refMonthIso
+    } else {
+      dueDateIso = refMonthIso
+    }
   } else if (activeRemaining.length > 0) {
     remainingMonths = Math.min(...activeRemaining)
     const minTargetMonths = Math.min(...targetRemaining)
-    dueDate = addMonthsFormatted(input.reference_date, minTargetMonths)
+    dueDateIso = addMonthsIso(refDate, minTargetMonths)
+    if (minTargetMonths <= input.thresholds.alert_horizon_months) {
+      approachingAction = nextActionCode
+    }
   } else {
     warnings.push('У всех измеренных точек нулевая скорость износа — остаток ресурса не определён.')
   }
 
-  // CR-4 deviation check against immediately preceding measurement
+  // CR-4 deviation check & FR-037 negative dynamics check against preceding post-install measurement
   let deviations: DeviationCheckResult[] = []
+  let hasNegativeDynamics = false
   if (relevantMeasurements.length >= 2) {
     const prev = relevantMeasurements[relevantMeasurements.length - 2]
     deviations = evaluateForecastDeviation(prev, latest, perPointRates, input.settings)
+    const turnedBetween = turnsAfterInstall.some(
+      (t) =>
+        Boolean(t.repair_date) &&
+        t.repair_date! > prev.measured_at &&
+        t.repair_date! <= latest.measured_at,
+    )
+    hasNegativeDynamics = detectNegativeDynamics(prev, latest, turnedBetween)
   }
 
   const maxRate = Math.max(...perPointRates.map((r) => r.rate_mm_per_year), 0)
@@ -588,19 +498,26 @@ export function evaluatePipeStatus(input: CalcPipeInput): PipeStatusDto {
 
   return {
     pipe_id: input.pipe_id,
+    reference_date: refDate,
     status_code: statusCode,
+    is_emergency: isEmergency,
+    has_negative_dynamics: hasNegativeDynamics,
+    approaching_action: approachingAction,
+    next_action_code: nextActionCode,
     recommendation,
-    due_date: dueDate,
+    due_date: formatMonthRuFromIso(dueDateIso),
+    due_date_iso: dueDateIso,
     remaining_months: remainingMonths,
     min_thickness_mm: effectiveMinT,
+    limiting_point_index: limitingPoint.pointIndex,
+    last_measured_at: latest.measured_at,
+    last_measured_min_mm: lastMeasuredMinMm,
+    projected_points: projectedPointsDto,
     calc_mode: isHistoricalFinal ? CALC_MODE.HISTORICAL : CALC_MODE.NORMATIVE,
     calc_mode_label: calcModeLabel,
     effective_rate_text: effectiveRateText,
     per_point_rates: perPointRates,
-    is_approaching:
-      statusCode === PIPE_STATUS.OPERATE &&
-      remainingMonths !== null &&
-      remainingMonths <= input.thresholds.alert_horizon_months,
+    is_approaching: approachingAction !== null,
     has_deviation: deviations.length > 0,
     deviation_summary: deviationSummary,
     warnings,

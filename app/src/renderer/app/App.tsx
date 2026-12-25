@@ -298,8 +298,8 @@ export const App: React.FC = () => {
                 <InlineMessage status="error" type="colorful" closable={false} text={bootError} />
               ) : null}
 
-              {activeScreen === 'matrix' ? <MatrixPage canEdit={canEdit} /> : null}
-              {activeScreen === 'upload' ? <ExcelUploadPage canEdit={canEdit} /> : null}
+              {activeScreen === 'matrix' ? <MatrixPage canEdit={canEdit} isDark={isDark} /> : null}
+              {activeScreen === 'upload' ? <ExcelUploadPage canEdit={canEdit} isDark={isDark} /> : null}
               {activeScreen === 'ref-equipment' ? <EquipmentPage canEdit={canEdit} /> : null}
               {activeScreen === 'ref-wear' ? <WearProfilesPage canEdit={canEdit} /> : null}
               {activeScreen === 'ref-thresholds' ? <ThresholdsPage canEdit={canEdit} /> : null}

@@ -1,46 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Button,
-  Checkbox,
-  Divider,
-  Drawer,
   EmptyContent,
   InlineMessage,
   InputSearch,
-  Modal,
-  Selector,
   Skeleton,
   Table,
   Tabs,
   Tag,
-  TextArea,
   Typography,
 } from 'svs-react-ui'
 import type { TabItem, TableColProps } from 'svs-react-ui'
-import {
-  ChevronDownIconM,
-  ChevronRightIconM,
-  DeleteIconM,
-  PencilIconM,
-  PlusIconM,
-} from 'svs-react-ui/icons'
+import { ChevronDownIconM, ChevronRightIconM } from 'svs-react-ui/icons'
 import type {
+  ActionCode,
+  MatrixFilterKey,
+  MatrixKpiDto,
   MatrixOverviewDto,
-  MeasurementPointDto,
   PipePassportDto,
   PipeStatusCode,
   PipeSummaryDto,
 } from '@domain/types'
-import { KpiCardGrid, type MatrixFilterKey } from '@/entities/matrix/KpiCardGrid'
-import { PolarSectionSvg } from '@/entities/pipe/PolarSectionSvg'
-import { AddMeasurementModal } from '@/features/edit-measurement/AddMeasurementModal'
-import { EditPointModal } from '@/features/edit-measurement/EditPointModal'
-import { HierarchyObjectModal } from '@/features/manage-equipment/HierarchyObjectModal'
+import { ForecastChart24m } from '@/entities/matrix/ForecastChart24m'
+import { KpiCardGrid } from '@/entities/matrix/KpiCardGrid'
 import { slurryClient } from '@/shared/api/slurryClient'
-import { formatDateRu, statusMeta } from '@/shared/lib/format'
+import { formatMonthFullRu, statusMeta } from '@/shared/lib/format'
+import { PipePassportDrawer } from '@/widgets/pipe-passport/PipePassportDrawer'
 
 interface MatrixPageProps {
   canEdit: boolean
+  isDark: boolean
 }
 
 interface FlatTreeRow {
@@ -59,63 +48,97 @@ interface FlatTreeRow {
   pipe?: PipeSummaryDto
 }
 
-export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
+const EMPTY_KPI: MatrixKpiDto = {
+  total: 0,
+  replace_total: 0,
+  replace_emergency: 0,
+  turn_total: 0,
+  operate_total: 0,
+  operate_approaching_replace: 0,
+  operate_approaching_turn: 0,
+  alert_horizon_label: '6 мес.',
+  error_deviation_total: 0,
+  error_negative_dynamics: 0,
+  coverage_measured_this_year: 0,
+  coverage_measurable_total: 0,
+  coverage_pct: 0,
+  hidden_bandages_count: 0,
+}
+
+export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit, isDark }) => {
   const [overview, setOverview] = useState<MatrixOverviewDto | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const [filter, setFilter] = useState<MatrixFilterKey>('all')
+  const [selectedMonth, setSelectedMonth] = useState<string | null>(null)
+  const [selectedMonthAction, setSelectedMonthAction] = useState<ActionCode | null>(null)
   const [search, setSearch] = useState('')
-  const [sortBy, setSortBy] = useState<'criticality' | 'name'>('criticality')
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set())
   const [initializedExpand, setInitializedExpand] = useState(false)
-
   const [passport, setPassport] = useState<PipePassportDto | null>(null)
-  const [selectedMeasurementId, setSelectedMeasurementId] = useState<number | null>(null)
-  const [editPoint, setEditPoint] = useState<MeasurementPointDto | null>(null)
-  const [addMeasOpen, setAddMeasOpen] = useState(false)
-  const [deleteMeasReason, setDeleteMeasReason] = useState('')
-  const [deleteMeasOpen, setDeleteMeasOpen] = useState(false)
-  const [mutating, setMutating] = useState(false)
 
-  const [hierarchyModal, setHierarchyModal] = useState<{
-    open: boolean
-    mode: 'add' | 'edit'
-    editingPipe?: PipeSummaryDto | null
-  }>({ open: false, mode: 'add' })
+  const currentYear = new Date().getFullYear()
 
   const loadMatrix = useCallback(async () => {
     setError('')
     try {
-      const data = await slurryClient.getMatrixOverview({ filter, search, sort_by: sortBy })
+      const data = await slurryClient.getMatrixOverview({
+        filter,
+        search,
+        due_month: selectedMonth,
+        due_action: selectedMonthAction,
+      })
       setOverview(data)
-      if (!initializedExpand && data.pipelines.length > 0) {
-        const firstPv = data.pipelines[0]
-        const initial = new Set<string>([`pv-${firstPv.id}`])
-        const firstLine = firstPv.lines[0]
-        if (firstLine) {
-          initial.add(`line-${firstLine.id}`)
-          firstLine.pickets.slice(0, 3).forEach((pk) => initial.add(`pk-${pk.id}`))
+      if ((!initializedExpand || selectedMonth) && data.pipelines.length > 0) {
+        if (selectedMonth) {
+          // Auto-expand all nodes matching the selected forecast month
+          const expandAll = new Set<string>()
+          for (const pv of data.pipelines) {
+            expandAll.add(`pv-${pv.id}`)
+            for (const ln of pv.lines) {
+              expandAll.add(`line-${ln.id}`)
+              for (const pk of ln.pickets) {
+                expandAll.add(`pk-${pk.id}`)
+              }
+            }
+          }
+          setExpandedIds(expandAll)
+        } else if (!initializedExpand) {
+          const firstPv = data.pipelines[0]
+          const initial = new Set<string>([`pv-${firstPv.id}`])
+          const firstLine = firstPv.lines[0]
+          if (firstLine) {
+            initial.add(`line-${firstLine.id}`)
+            firstLine.pickets.slice(0, 3).forEach((pk) => initial.add(`pk-${pk.id}`))
+          }
+          setExpandedIds(initial)
+          setInitializedExpand(true)
         }
-        setExpandedIds(initial)
-        setInitializedExpand(true)
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось загрузить матрицу состояния.')
     } finally {
       setLoading(false)
     }
-  }, [filter, search, sortBy, initializedExpand])
+  }, [filter, search, selectedMonth, selectedMonthAction, initializedExpand])
 
   useEffect(() => {
     void loadMatrix()
   }, [loadMatrix])
 
+  const handleSelectForecastMonth = (monthKey: string | null, action: ActionCode | null = null) => {
+    setSelectedMonth(monthKey)
+    setSelectedMonthAction(monthKey ? action : null)
+    if (monthKey) {
+      setFilter('all')
+    }
+  }
+
   const openPassport = async (pipeId: number) => {
     try {
       const data = await slurryClient.getPipePassport(pipeId)
       setPassport(data)
-      setSelectedMeasurementId(data.measurements[0]?.id ?? null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось открыть паспорт трубы.')
     }
@@ -143,7 +166,7 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
         subtitle: `Труб: ${pv.pipes_count}`,
         minThickness: pv.min_thickness_mm,
         remainingMonths: pv.remaining_months,
-        dueDate: pv.replace_count > 0 ? 'Срочно' : 'По плану',
+        dueDate: pv.due_date,
         status: pv.status_code,
         replaceCount: pv.replace_count,
         turnCount: pv.turn_count,
@@ -162,7 +185,7 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
           subtitle: `Труб: ${ln.pipes_count}`,
           minThickness: ln.min_thickness_mm,
           remainingMonths: ln.remaining_months,
-          dueDate: ln.replace_count > 0 ? 'Срочно' : 'По плану',
+          dueDate: ln.due_date,
           status: ln.status_code,
           replaceCount: ln.replace_count,
           turnCount: ln.turn_count,
@@ -181,7 +204,7 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
             subtitle: `Труб: ${pk.pipes.length}`,
             minThickness: pk.min_thickness_mm,
             remainingMonths: pk.remaining_months,
-            dueDate: pk.replace_count > 0 ? 'Срочно' : 'По плану',
+            dueDate: pk.due_date,
             status: pk.status_code,
             replaceCount: pk.replace_count,
             turnCount: pk.turn_count,
@@ -213,18 +236,16 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
     return rows
   }, [overview, expandedIds])
 
-  const activeMeasurement = useMemo(() => {
-    if (!passport || passport.measurements.length === 0) return null
-    return (
-      passport.measurements.find((m) => m.id === selectedMeasurementId) ?? passport.measurements[0]
-    )
-  }, [passport, selectedMeasurementId])
+  const filteredPipesCount = useMemo(() => {
+    if (!overview) return 0
+    return overview.pipelines.reduce((sum, pv) => sum + pv.pipes_count, 0)
+  }, [overview])
 
   const cols: TableColProps<FlatTreeRow>[] = [
     {
       name: 'label',
       title: 'Пульповод → Линия → Пикет → Труба',
-      width: 270,
+      width: 310,
       render: (_, row) => (
         <div style={{ paddingLeft: row.level * 18, display: 'flex', alignItems: 'center', gap: 6 }}>
           {row.hasChildren ? (
@@ -240,9 +261,30 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
             <span style={{ width: 20, display: 'inline-block', flexShrink: 0 }} />
           )}
           <div className="field-stack" style={{ gap: 2, minWidth: 0 }}>
-            <Typography styleType="body-2" weight={row.level < 3 ? 'semibold' : 'regular'}>
-              {row.label}
-            </Typography>
+            {row.pipe ? (
+              <button
+                type="button"
+                className="pipe-link-btn"
+                onClick={() => void openPassport(row.pipe!.id)}
+              >
+                {row.label}
+              </button>
+            ) : (
+              <span
+                role="button"
+                tabIndex={0}
+                style={{ cursor: 'pointer', fontWeight: 600 }}
+                onClick={() => toggleExpand(row.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    toggleExpand(row.id)
+                  }
+                }}
+              >
+                {row.label}
+              </span>
+            )}
             {row.subtitle ? <Typography styleType="caption-2">{row.subtitle}</Typography> : null}
           </div>
         </div>
@@ -251,7 +293,7 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
     {
       name: 'status',
       title: 'Статус',
-      width: 165,
+      width: 220,
       render: (_, row) => {
         const meta = statusMeta(row.status)
         return (
@@ -259,14 +301,19 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
             <Tag.StatusTag status={meta.tagStatus} variant="outline" size="s" closable={false}>
               {meta.label}
             </Tag.StatusTag>
+            {row.pipe?.status.is_emergency ? (
+              <Tag.StatusTag status="error" variant="fill" size="s" closable={false}>
+                Аварийная
+              </Tag.StatusTag>
+            ) : null}
             {row.pipe?.status.has_deviation ? (
               <Tag.StatusTag status="error" variant="outline" size="s" closable={false}>
                 Отклонение
               </Tag.StatusTag>
             ) : null}
-            {row.pipe?.status.is_approaching ? (
-              <Tag.StatusTag status="warning" variant="outline" size="s" closable={false}>
-                ≤ 6 мес.
+            {row.pipe?.status.has_negative_dynamics ? (
+              <Tag.StatusTag status="edited" variant="outline" size="s" closable={false}>
+                Динамика ↑
               </Tag.StatusTag>
             ) : null}
           </div>
@@ -276,123 +323,44 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
     {
       name: 'minThickness',
       title: 'Мин. толщ.',
-      width: 95,
+      width: 105,
       render: (val) => (val !== null ? `${Number(val).toFixed(1)} мм` : '—'),
     },
     {
       name: 'remainingMonths',
       title: 'Остаток',
-      width: 85,
+      width: 90,
       render: (val) => (val !== null ? `${String(val)} мес.` : '—'),
     },
-    { name: 'dueDate', title: 'Срок ТОиР', width: 98 },
+    { name: 'dueDate', title: 'Срок ТОиР', width: 105 },
     {
       name: 'replaceCount',
       title: 'Зам. / Разв.',
-      width: 90,
+      width: 95,
       render: (_, row) => (
         <Typography styleType="caption-1">
           <b>{row.replaceCount}</b> / <b>{row.turnCount}</b>
         </Typography>
       ),
     },
-    {
-      name: 'id',
-      title: 'Действия',
-      width: 122,
-      render: (_, row) =>
-        row.pipe ? (
-          <div className="toolbar-group" style={{ gap: 2, flexWrap: 'nowrap' }}>
-            <Button
-              htmlType="button"
-              styleType="link"
-              size="s"
-              onClick={() => void openPassport(row.pipe!.id)}
-            >
-              Паспорт
-            </Button>
-            {canEdit ? (
-              <Button
-                htmlType="button"
-                styleType="link"
-                size="xs"
-                aria-label={`Редактировать трубу ${row.pipe.label}`}
-                beforeContent={<PencilIconM />}
-                onClick={() =>
-                  setHierarchyModal({ open: true, mode: 'edit', editingPipe: row.pipe })
-                }
-              />
-            ) : null}
-          </div>
-        ) : (
-          <Button htmlType="button" styleType="link" size="s" onClick={() => toggleExpand(row.id)}>
-            {row.isExpanded ? 'Свернуть' : 'Раскрыть'}
-          </Button>
-        ),
-    },
   ]
 
-  const pointCols: TableColProps<MeasurementPointDto>[] = [
-    { name: 'point_index', title: 'Точка', width: 65, render: (v) => `Т.${String(v)}` },
-    { name: 'angle_deg', title: 'Угол', width: 80, render: (v) => `${Number(v).toFixed(1)}°` },
-    {
-      name: 'thickness_mm',
-      title: 'Толщина',
-      width: 110,
-      render: (val) =>
-        val === null ? (
-          <Tag.StatusTag status="neutral" variant="outline" size="s" closable={false}>
-            Нет доступа
-          </Tag.StatusTag>
-        ) : (
-          <b>{Number(val).toFixed(2)} мм</b>
-        ),
-    },
-    {
-      name: 'rate_mm_per_year',
-      title: 'Скорость',
-      width: 100,
-      render: (v) => (v !== null ? `${Number(v).toFixed(2)} мм/г` : '—'),
-    },
-    {
-      name: 'is_manual_edit',
-      title: 'Источник',
-      render: (_, r) =>
-        r.is_manual_edit ? (
-          <Tag.StatusTag status="edited" variant="outline" size="s" closable={false}>
-            Правка (было {r.imported_thickness_mm ?? 'Н/Д'}): {r.edit_reason ?? ''}
-          </Tag.StatusTag>
-        ) : (
-          <Typography styleType="caption-1">Импорт Excel</Typography>
-        ),
-    },
-    {
-      name: 'id',
-      title: '',
-      width: 82,
-      render: (_, r) =>
-        canEdit ? (
-          <Button htmlType="button" styleType="link" size="s" onClick={() => setEditPoint(r)}>
-            Править
-          </Button>
-        ) : null,
-    },
-  ]
-
-  const kpi = overview?.kpi ?? {
-    total: 0,
-    replace: 0,
-    turn: 0,
-    approaching: 0,
-    deviation: 0,
-    historical: 0,
-  }
+  const kpi = overview?.kpi ?? EMPTY_KPI
+  const forecast24m = overview?.forecast_24m ?? []
+  const m0Key = forecast24m[0]?.month_key ?? ''
 
   return (
     <div className="field-stack" style={{ gap: 16 }}>
       {error ? <InlineMessage status="error" type="colorful" closable={false} text={error} /> : null}
 
       <KpiCardGrid kpi={kpi} activeFilter={filter} onToggleFilter={setFilter} />
+
+      <ForecastChart24m
+        data={forecast24m}
+        selectedMonth={selectedMonth}
+        selectedAction={selectedMonthAction}
+        onSelectMonth={handleSelectForecastMonth}
+      />
 
       <section className="surface-panel surface-panel--flush">
         <div className="status-tabs">
@@ -405,11 +373,14 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
               items={
                 [
                   { key: 'all', label: `Все (${kpi.total})` },
-                  { key: 'replace', label: `Замена (${kpi.replace})` },
-                  { key: 'turn', label: `Разворот (${kpi.turn})` },
-                  { key: 'approaching', label: `Приближается (${kpi.approaching})` },
-                  { key: 'deviation', label: `Отклонения (${kpi.deviation})` },
-                  { key: 'historical', label: `По истории (${kpi.historical})` },
+                  { key: 'replace', label: `Замена (${kpi.replace_total})` },
+                  { key: 'turn', label: `Разворот (${kpi.turn_total})` },
+                  { key: 'operate', label: `Эксплуатация (${kpi.operate_total})` },
+                  { key: 'error', label: `Ошибка замеров (${kpi.error_deviation_total})` },
+                  {
+                    key: 'coverage_missing',
+                    label: `Без замера в ${currentYear} (${Math.max(0, kpi.coverage_measurable_total - kpi.coverage_measured_this_year)})`,
+                  },
                 ] satisfies TabItem[]
               }
             />
@@ -418,39 +389,57 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
 
         <div style={{ padding: 16 }} className="field-stack">
           <div className="toolbar-row">
-            <div className="toolbar-group" style={{ gap: 12 }}>
-              <div style={{ width: 250, maxWidth: '100%' }}>
-                <InputSearch
-                  size="m"
-                  value={search}
-                  placeholder="Поиск ПВ, пикета, трубы..."
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
-              <Selector
-                width={240}
+            <div style={{ width: 310, maxWidth: '100%' }}>
+              <InputSearch
                 size="m"
-                value={sortBy}
-                items={[
-                  { label: 'Сортировка: по критичности', value: 'criticality' },
-                  { label: 'Сортировка: по названию', value: 'name' },
-                ]}
-                onChange={(v) => setSortBy(String(v) as 'criticality' | 'name')}
+                value={search}
+                placeholder="Поиск ПВ, пикета, трубы..."
+                onChange={(e) => setSearch(e.target.value)}
               />
             </div>
 
-            {canEdit ? (
-              <Button
-                htmlType="button"
-                styleType="primary"
-                size="m"
-                beforeContent={<PlusIconM />}
-                onClick={() => setHierarchyModal({ open: true, mode: 'add' })}
-              >
-                Добавить объект
-              </Button>
+            {kpi.hidden_bandages_count > 0 ? (
+              <Typography styleType="caption-1">
+                Бандажи ({kpi.hidden_bandages_count} шт.) скрыты в Матрице — доступны в разделе «Оборудование»
+              </Typography>
             ) : null}
           </div>
+
+          {selectedMonth ? (
+            <InlineMessage
+              status="info"
+              type="colorful"
+              closable
+              onClose={() => handleSelectForecastMonth(null, null)}
+              text={
+                <span>
+                  <b>
+                    Фильтр по графику: {formatMonthFullRu(selectedMonth)}
+                    {selectedMonthAction === 'turn'
+                      ? ' · только разворот'
+                      : selectedMonthAction === 'replace'
+                        ? ' · только замена'
+                        : ''}
+                  </b>{' '}
+                  (найдено труб: {filteredPipesCount}).{' '}
+                  {selectedMonth === m0Key
+                    ? 'Первый месяц включает также просроченные объекты.'
+                    : 'Показаны трубы со сроком ТОиР в выбранном месяце.'}
+                </span>
+              }
+              afterContent={
+                <Button
+                  htmlType="button"
+                  styleType="link"
+                  size="s"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                  onClick={() => handleSelectForecastMonth(null, null)}
+                >
+                  Сбросить месяц
+                </Button>
+              }
+            />
+          ) : null}
 
           {loading ? (
             <div style={{ padding: '12px 0' }}>
@@ -467,6 +456,8 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
                   size="m"
                   onClick={() => {
                     setFilter('all')
+                    setSelectedMonth(null)
+                    setSelectedMonthAction(null)
                     setSearch('')
                   }}
                 >
@@ -490,335 +481,13 @@ export const MatrixPage: React.FC<MatrixPageProps> = ({ canEdit }) => {
         </div>
       </section>
 
-      {/* Паспорт трубы */}
-      <Drawer
-        open={Boolean(passport)}
+      <PipePassportDrawer
+        passport={passport}
+        canEdit={canEdit}
+        isDark={isDark}
         onClose={() => setPassport(null)}
-        placement="right"
-        width={700}
-        title={passport ? `Паспорт трубы ${passport.pipe.label}` : 'Паспорт трубы'}
-      >
-        {passport ? (
-          <div className="field-stack" style={{ gap: 14 }}>
-            <div className="toolbar-row">
-              <Typography styleType="body-2">
-                {passport.pipe.pipeline_name} → {passport.pipe.line_name} → {passport.pipe.picket_name}
-              </Typography>
-              <div className="toolbar-group" style={{ gap: 6 }}>
-                <Tag.StatusTag
-                  status={statusMeta(passport.pipe.status.status_code).tagStatus}
-                  variant="outline"
-                  size="m"
-                  closable={false}
-                >
-                  {passport.pipe.status.recommendation}
-                </Tag.StatusTag>
-                {canEdit ? (
-                  <Button
-                    htmlType="button"
-                    styleType="secondary"
-                    size="s"
-                    beforeContent={<PencilIconM />}
-                    onClick={() =>
-                      setHierarchyModal({ open: true, mode: 'edit', editingPipe: passport.pipe })
-                    }
-                  >
-                    Атрибуты
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-
-            {passport.pipe.status.has_deviation ? (
-              <InlineMessage
-                status="error"
-                type="colorful"
-                closable={false}
-                text={`Отклонение от прогноза: ${passport.pipe.status.deviation_summary}`}
-              />
-            ) : null}
-
-            {passport.pipe.status.turn_aligned ? (
-              <InlineMessage
-                status="info"
-                type="colorful"
-                closable={false}
-                text="Замеры до разворота приведены к текущей ориентации со сдвигом на 180° без изменения исходных данных."
-              />
-            ) : null}
-
-            {passport.pipe.status.warnings.map((w, i) => (
-              <InlineMessage key={i} status="warning" type="colorful" closable={false} text={w} />
-            ))}
-
-            <div className="meta-grid-3">
-              <div className="meta-cell">
-                <Typography styleType="caption-2">Мин. толщина</Typography>
-                <Typography styleType="subtitle-1" weight="bold">
-                  {passport.pipe.status.min_thickness_mm !== null
-                    ? `${passport.pipe.status.min_thickness_mm.toFixed(2)} мм`
-                    : '—'}
-                </Typography>
-              </div>
-              <div className="meta-cell">
-                <Typography styleType="caption-2">Крайний срок ТОиР</Typography>
-                <Typography styleType="subtitle-1" weight="bold">
-                  {passport.pipe.status.due_date}
-                </Typography>
-              </div>
-              <div className="meta-cell">
-                <Typography styleType="caption-2">Группа / Длина</Typography>
-                <Typography styleType="subtitle-1" weight="bold">
-                  {passport.pipe.group_code} · {passport.pipe.length_m ?? '—'} м
-                </Typography>
-              </div>
-              <div className="meta-cell">
-                <Typography styleType="caption-2">Режим расчёта</Typography>
-                <Typography styleType="caption-1" weight="semibold">
-                  {passport.pipe.status.calc_mode_label}
-                </Typography>
-              </div>
-              <div className="meta-cell">
-                <Typography styleType="caption-2">Скорость износа</Typography>
-                <Typography styleType="caption-1" weight="semibold">
-                  {passport.pipe.status.effective_rate_text}
-                </Typography>
-              </div>
-              <div className="meta-cell">
-                <Typography styleType="caption-2">История ремонтов</Typography>
-                <Typography styleType="caption-1" weight="semibold">
-                  {passport.repairs.map((r) => r.raw_date_label).join(' · ') || 'Нет'}
-                </Typography>
-              </div>
-            </div>
-
-            <Divider />
-
-            <div className="toolbar-row">
-              <div className="toolbar-group" style={{ gap: 10 }}>
-                <Typography styleType="subtitle-1" weight="bold">
-                  Замеры по точкам
-                </Typography>
-                {passport.measurements.length > 0 ? (
-                  <Selector
-                    size="s"
-                    width={195}
-                    value={String(activeMeasurement?.id ?? '')}
-                    items={passport.measurements.map((m) => ({
-                      label: `${formatDateRu(m.measured_at)} (${m.source === 'manual' ? 'ручной' : 'Excel'})`,
-                      value: String(m.id),
-                    }))}
-                    onChange={(v) => setSelectedMeasurementId(Number(v))}
-                  />
-                ) : null}
-              </div>
-
-              {canEdit && passport.pipe.is_measurable && !passport.pipe.is_bandage ? (
-                <div className="toolbar-group" style={{ gap: 6 }}>
-                  <Button
-                    htmlType="button"
-                    styleType="secondary"
-                    size="s"
-                    beforeContent={<PlusIconM />}
-                    onClick={() => setAddMeasOpen(true)}
-                  >
-                    Замер вручную
-                  </Button>
-                  {activeMeasurement ? (
-                    <Button
-                      htmlType="button"
-                      styleType="secondary"
-                      size="s"
-                      beforeContent={<DeleteIconM />}
-                      onClick={() => {
-                        setDeleteMeasReason('')
-                        setDeleteMeasOpen(true)
-                      }}
-                    >
-                      Удалить замер
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-
-            {activeMeasurement ? (
-              <>
-                <div className="polar-layout">
-                  <PolarSectionSvg
-                    pipeLabel={passport.pipe.label}
-                    points={activeMeasurement.points}
-                    thresholds={passport.thresholds}
-                  />
-                  <div className="field-stack" style={{ gap: 8 }}>
-                    <Typography styleType="subtitle-1" weight="bold">
-                      Схема точек сечения ({formatDateRu(activeMeasurement.measured_at)})
-                    </Typography>
-                    <Typography styleType="body-2">
-                      Точек замера: <b>{activeMeasurement.points_count}</b> · Порог замены:{' '}
-                      <b>{passport.thresholds.replace_thickness_mm} мм</b> · Порог разворота:{' '}
-                      <b>{passport.thresholds.turn_thickness_mm} мм</b>.
-                    </Typography>
-                    {canEdit ? (
-                      <Checkbox
-                        checked={activeMeasurement.protect_from_import}
-                        onChange={async (checked) => {
-                          const updated = await slurryClient.toggleProtectMeasurement(
-                            activeMeasurement.id,
-                            checked,
-                          )
-                          setPassport(updated)
-                        }}
-                      >
-                        Защитить этот замер от перезаписи импортом Excel
-                      </Checkbox>
-                    ) : null}
-                  </div>
-                </div>
-
-                <div className="table-scroll-x">
-                  <Table<MeasurementPointDto>
-                    cols={pointCols}
-                    data={activeMeasurement.points}
-                    keyName="id"
-                    hiddenHeader
-                    hiddenFooter
-                    size="s"
-                    width="100%"
-                  />
-                </div>
-              </>
-            ) : (
-              <InlineMessage
-                status="info"
-                type="default"
-                closable={false}
-                text="Замеры толщинометрии по данной трубе отсутствуют."
-              />
-            )}
-          </div>
-        ) : null}
-      </Drawer>
-
-      <EditPointModal
-        open={Boolean(editPoint)}
-        pipeLabel={passport?.pipe.label ?? ''}
-        point={editPoint}
-        saving={mutating}
-        onClose={() => setEditPoint(null)}
-        onSave={async (thicknessMm, reason) => {
-          if (!activeMeasurement || !editPoint) return
-          setMutating(true)
-          try {
-            const updated = await slurryClient.editPoint({
-              measurement_id: activeMeasurement.id,
-              point_index: editPoint.point_index,
-              thickness_mm: thicknessMm,
-              reason,
-            })
-            setPassport(updated)
-            await loadMatrix()
-          } finally {
-            setMutating(false)
-          }
-        }}
-      />
-
-      <AddMeasurementModal
-        open={addMeasOpen}
-        pipeLabel={passport?.pipe.label ?? ''}
-        defaultPointsCount={activeMeasurement?.points_count ?? 8}
-        saving={mutating}
-        onClose={() => setAddMeasOpen(false)}
-        onSave={async (input) => {
-          if (!passport) return
-          setMutating(true)
-          try {
-            const updated = await slurryClient.addMeasurement({
-              pipe_id: passport.pipe.id,
-              ...input,
-            })
-            setPassport(updated)
-            setSelectedMeasurementId(updated.measurements[0]?.id ?? null)
-            await loadMatrix()
-          } finally {
-            setMutating(false)
-          }
-        }}
-      />
-
-      <Modal
-        open={deleteMeasOpen}
-        onClose={() => setDeleteMeasOpen(false)}
-        title={`Удалить замер от ${formatDateRu(activeMeasurement?.measured_at)}`}
-        width={480}
-        footer={
-          <div className="toolbar-group" style={{ justifyContent: 'flex-end', width: '100%' }}>
-            <Button htmlType="button" styleType="secondary" size="m" onClick={() => setDeleteMeasOpen(false)}>
-              Отмена
-            </Button>
-            <Button
-              htmlType="button"
-              styleType="primary"
-              size="m"
-              disabled={!deleteMeasReason.trim() || mutating}
-              onClick={async () => {
-                if (!activeMeasurement) return
-                setMutating(true)
-                try {
-                  const updated = await slurryClient.deleteMeasurement(
-                    activeMeasurement.id,
-                    deleteMeasReason.trim(),
-                  )
-                  setPassport(updated)
-                  setSelectedMeasurementId(updated.measurements[0]?.id ?? null)
-                  setDeleteMeasOpen(false)
-                  await loadMatrix()
-                } finally {
-                  setMutating(false)
-                }
-              }}
-            >
-              Удалить и пересчитать
-            </Button>
-          </div>
-        }
-      >
-        <div className="field-stack" style={{ gap: 12 }}>
-          <InlineMessage
-            status="warning"
-            type="colorful"
-            closable={false}
-            text="После удаления замера состояние и прогноз по трубе будут немедленно пересчитаны."
-          />
-          <div className="modal-field">
-            <span className="modal-field__label">Причина удаления (обязательно) *</span>
-            <TextArea
-              value={deleteMeasReason}
-              placeholder="Например: ошибочно загружен дубль замера"
-              onChange={(e) => setDeleteMeasReason(e.target.value)}
-            />
-          </div>
-        </div>
-      </Modal>
-
-      <HierarchyObjectModal
-        open={hierarchyModal.open}
-        mode={hierarchyModal.mode}
-        defaultLevel="pipe"
-        editingPipe={hierarchyModal.editingPipe}
-        onClose={() => setHierarchyModal((prev) => ({ ...prev, open: false }))}
-        onSubmitAdd={async (input) => {
-          await slurryClient.createObject(input)
-          await loadMatrix()
-        }}
-        onSubmitEdit={async (input) => {
-          const updated = await slurryClient.updatePipe(input)
-          if (passport && passport.pipe.id === updated.pipe.id) {
-            setPassport(updated)
-          }
-          await loadMatrix()
-        }}
+        onPassportChange={setPassport}
+        onReloadMatrix={loadMatrix}
       />
     </div>
   )

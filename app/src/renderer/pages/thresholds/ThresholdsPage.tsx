@@ -27,7 +27,12 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
     void loadData()
   }, [loadData])
 
-  const invalidGroups = groups.filter((g) => g.turn_thickness_mm < g.replace_thickness_mm)
+  const invalidGroups = groups.filter(
+    (g) =>
+      g.emergency_thickness_mm < 0 ||
+      g.emergency_thickness_mm > g.replace_thickness_mm ||
+      g.turn_thickness_mm < g.replace_thickness_mm,
+  )
 
   const updateGroup = (code: CriticalityGroupDto['code'], patch: Partial<CriticalityGroupDto>) => {
     setSavedMsg('')
@@ -60,7 +65,29 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
         </Tag.StatusTag>
       ),
     },
-    { name: 'description', title: 'Применение по Регламенту', width: 280 },
+    { name: 'description', title: 'Применение по Регламенту', width: 250 },
+    {
+      name: 'emergency_thickness_mm',
+      title: 'Аварийная, мм',
+      width: 135,
+      render: (_, r) => (
+        <InputNumber
+          size="m"
+          wrapperStyle={{ width: '100%' }}
+          value={r.emergency_thickness_mm}
+          min={0}
+          max={25}
+          step={0.5}
+          precision={1}
+          disabled={!canEdit}
+          onChange={(v) =>
+            updateGroup(r.code, {
+              emergency_thickness_mm: typeof v === 'number' ? v : r.emergency_thickness_mm,
+            })
+          }
+        />
+      ),
+    },
     {
       name: 'replace_thickness_mm',
       title: 'Замена, мм',
@@ -76,7 +103,9 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
           precision={1}
           disabled={!canEdit}
           onChange={(v) =>
-            updateGroup(r.code, { replace_thickness_mm: typeof v === 'number' ? v : r.replace_thickness_mm })
+            updateGroup(r.code, {
+              replace_thickness_mm: typeof v === 'number' ? v : r.replace_thickness_mm,
+            })
           }
         />
       ),
@@ -84,7 +113,7 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
     {
       name: 'turn_thickness_mm',
       title: 'Разворот, мм',
-      width: 135,
+      width: 130,
       render: (_, r) => (
         <InputNumber
           size="m"
@@ -96,7 +125,9 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
           precision={1}
           disabled={!canEdit}
           onChange={(v) =>
-            updateGroup(r.code, { turn_thickness_mm: typeof v === 'number' ? v : r.turn_thickness_mm })
+            updateGroup(r.code, {
+              turn_thickness_mm: typeof v === 'number' ? v : r.turn_thickness_mm,
+            })
           }
         />
       ),
@@ -104,7 +135,7 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
     {
       name: 'alert_horizon_months',
       title: 'Горизонт N',
-      width: 120,
+      width: 115,
       render: (_, r) => (
         <InputNumber
           size="m"
@@ -115,7 +146,9 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
           step={1}
           disabled={!canEdit}
           onChange={(v) =>
-            updateGroup(r.code, { alert_horizon_months: typeof v === 'number' ? v : r.alert_horizon_months })
+            updateGroup(r.code, {
+              alert_horizon_months: typeof v === 'number' ? v : r.alert_horizon_months,
+            })
           }
         />
       ),
@@ -123,7 +156,7 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
     {
       name: 'non_measurable_period_months',
       title: 'Неизмер., мес.',
-      width: 130,
+      width: 125,
       render: (_, r) => (
         <InputNumber
           size="m"
@@ -135,7 +168,8 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
           disabled={!canEdit}
           onChange={(v) =>
             updateGroup(r.code, {
-              non_measurable_period_months: typeof v === 'number' ? v : r.non_measurable_period_months,
+              non_measurable_period_months:
+                typeof v === 'number' ? v : r.non_measurable_period_months,
             })
           }
         />
@@ -173,12 +207,12 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
     <div className="field-stack" style={{ gap: 16 }}>
       <div className="surface-panel field-stack" style={{ gap: 12 }}>
         <div className="toolbar-row">
-          <div>
+          <div className="field-stack" style={{ gap: 2 }}>
             <Typography styleType="title-3" weight="bold">
-              Критические толщины замены и разворота
+              Критические толщины: аварийность, замена и разворот
             </Typography>
             <Typography styleType="caption-1">
-              Толщина разворота должна быть не меньше толщины замены
+              Обязательное правило: 0 ≤ Аварийная ≤ Замена ≤ Разворот (по умолчанию Аварийная = Замена − 1 мм)
             </Typography>
           </div>
           {canEdit ? (
@@ -200,12 +234,14 @@ export const ThresholdsPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
             status="error"
             type="colorful"
             closable={false}
-            text={`Ошибка проверки (${invalidGroups.map((g) => g.code).join(', ')}): толщина разворота не может быть меньше толщины замены.`}
+            text={`Ошибка проверки (${invalidGroups.map((g) => g.code).join(', ')}): должно выполняться 0 ≤ Аварийная ≤ Замена ≤ Разворот.`}
           />
         ) : null}
 
         {error ? <InlineMessage status="error" type="colorful" closable={false} text={error} /> : null}
-        {savedMsg ? <InlineMessage status="success" type="colorful" closable={false} text={savedMsg} /> : null}
+        {savedMsg ? (
+          <InlineMessage status="success" type="colorful" closable={false} text={savedMsg} />
+        ) : null}
 
         <div className="table-scroll-x">
           <Table<CriticalityGroupDto>

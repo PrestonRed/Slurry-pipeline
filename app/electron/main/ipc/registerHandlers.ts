@@ -91,10 +91,12 @@ export function registerIpcHandlers(
     z
       .object({
         filter: z
-          .enum(['all', 'replace', 'turn', 'approaching', 'deviation', 'historical'])
+          .enum(['all', 'replace', 'turn', 'operate', 'error', 'coverage_missing'])
           .optional(),
         search: z.string().max(120).optional(),
-        sort_by: z.enum(['criticality', 'name']).optional(),
+        show_bandages: z.boolean().optional(),
+        due_month: z.string().regex(/^\d{4}-\d{2}$/).nullable().optional(),
+        due_action: z.enum(['replace', 'turn']).nullable().optional(),
       })
       .optional(),
     (p) => services.equipment.getMatrixOverview(p),
@@ -177,6 +179,9 @@ export function registerIpcHandlers(
       label: z.string().min(1).max(120),
       group_code: groupSchema,
       length_m: z.number().min(0).max(1000).nullable(),
+      latitude: z.string().max(40).nullable().optional(),
+      longitude: z.string().max(40).nullable().optional(),
+      custom_period_months: z.number().int().min(1).max(360).nullable().optional(),
       is_corner: z.boolean(),
       is_crossing: z.boolean(),
       is_bandage: z.boolean(),
@@ -260,6 +265,7 @@ export function registerIpcHandlers(
       file_path: z.string().min(1),
       overwrite_manual: z.boolean(),
       auto_create_pipelines: z.boolean(),
+      import_mode: z.enum(['strict_v2', 'legacy_compat']).optional(),
     }),
     (p) => services.excelImport.importFromPath(p),
   )
@@ -268,6 +274,66 @@ export function registerIpcHandlers(
   handle('import:getLogDetail', z.object({ upload_log_id: z.number().int().positive() }), (p) =>
     services.excelImport.getLogDetail(p.upload_log_id),
   )
+
+  handle(
+    'import:previewDeleteUpload',
+    z.object({ upload_log_id: z.number().int().positive() }),
+    (p) => services.excelImport.previewDeleteUpload(p.upload_log_id),
+  )
+
+  handle('import:deleteUpload', z.object({ upload_log_id: z.number().int().positive() }), (p) =>
+    services.excelImport.deleteUpload(p.upload_log_id),
+  )
+
+  handle(
+    'import:exportSkippedRows',
+    z.object({
+      upload_log_id: z.number().int().positive(),
+      format: z.enum(['xlsx', 'csv']),
+    }),
+    async (p) => {
+      const detail = services.excelImport.getLogDetail(p.upload_log_id)
+      const baseName = detail ? path.parse(detail.file_name).name : `import_${p.upload_log_id}`
+      const win = getWindow()
+      const opts: Electron.SaveDialogOptions = {
+        title: 'Сохранить пропущенные строки',
+        defaultPath: `${baseName}_пропуски.${p.format}`,
+        filters:
+          p.format === 'xlsx'
+            ? [{ name: 'Excel (.xlsx)', extensions: ['xlsx'] }]
+            : [{ name: 'CSV (.csv)', extensions: ['csv'] }],
+      }
+      const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+      if (res.canceled || !res.filePath) {
+        return { canceled: true }
+      }
+      const exported = await services.excelImport.exportSkippedRowsToPath(
+        p.upload_log_id,
+        p.format,
+        res.filePath,
+      )
+      return {
+        canceled: false,
+        saved_path: res.filePath,
+        rows_exported: exported.rows_exported,
+      }
+    },
+  )
+
+  handle('import:downloadTemplate', null, async () => {
+    const win = getWindow()
+    const opts: Electron.SaveDialogOptions = {
+      title: 'Сохранить шаблон Excel для замеров (v2)',
+      defaultPath: 'Шаблон_замеров_пульповодов_v2.xlsx',
+      filters: [{ name: 'Excel (.xlsx)', extensions: ['xlsx'] }],
+    }
+    const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (res.canceled || !res.filePath) {
+      return { canceled: true }
+    }
+    await services.excelImport.writeTemplateToPath(res.filePath)
+    return { canceled: false, saved_path: res.filePath }
+  })
 
   // Dictionaries
   handle('dict:getWearConfig', null, () => services.dictionary.getWearConfig())
@@ -306,6 +372,15 @@ export function registerIpcHandlers(
           factor: z.number().min(0).max(20),
         }),
       ),
+      point_overrides: z
+        .array(
+          z.object({
+            points_count: z.number().int().min(8).max(44),
+            point_index: z.number().int().min(1).max(44),
+            factor: z.number().min(0).max(10),
+          }),
+        )
+        .optional(),
     }),
     (p) => services.dictionary.saveWearConfig(p),
   )
@@ -318,6 +393,7 @@ export function registerIpcHandlers(
         z.object({
           code: groupSchema,
           description: z.string().max(240),
+          emergency_thickness_mm: z.number().min(0).max(50),
           replace_thickness_mm: z.number().min(0).max(50),
           turn_thickness_mm: z.number().min(0).max(50),
           alert_horizon_months: z.number().int().min(1).max(120),

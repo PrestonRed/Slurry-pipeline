@@ -1,5 +1,6 @@
+import { currentLocalDateIso } from '../../src/domain/calcEngine'
 import { NotFoundError, ValidationError } from '../../src/domain/errors'
-import type { PipePassportDto } from '../../src/domain/types'
+import type { PipePassportDto, ProjectedProfileDto } from '../../src/domain/types'
 import type { AccessDao } from '../dao/accessDao'
 import type { DictionaryDao } from '../dao/dictionaryDao'
 import type { EquipmentDao } from '../dao/equipmentDao'
@@ -21,6 +22,7 @@ export class MeasurementService {
     const pipe = this.equipmentDao.getPipeById(pipeId)
     if (!pipe) throw new NotFoundError('Труба не найдена.')
 
+    this.recalc.ensureFreshForToday()
     const statusMap = this.measurementDao.getPipeStatusMap()
     const status = statusMap.get(pipe.id) ?? this.recalc.recalculatePipeEntity(pipe)
     const settings = this.dictionaryDao.getWearSettings()
@@ -31,6 +33,21 @@ export class MeasurementService {
       settings,
       status.per_point_rates,
     )
+
+    const limitingPt =
+      status.limiting_point_index !== null
+        ? status.projected_points.find((p) => p.point_index === status.limiting_point_index) ?? null
+        : null
+
+    const projectedProfile: ProjectedProfileDto = {
+      reference_date: status.reference_date || currentLocalDateIso(),
+      last_measured_at: status.last_measured_at,
+      last_measured_min_mm: status.last_measured_min_mm,
+      projected_min_mm: status.min_thickness_mm,
+      limiting_point_index: status.limiting_point_index,
+      limiting_point_rate: limitingPt?.rate_mm_per_year ?? null,
+      points: status.projected_points,
+    }
 
     return {
       pipe: {
@@ -58,6 +75,7 @@ export class MeasurementService {
       repairs,
       measurements,
       thresholds,
+      projected_profile: projectedProfile,
     }
   }
 

@@ -1,10 +1,37 @@
 import { PIPE_STATUS, USER_ROLE, type PipeStatusCode, type UserRole } from '@domain/types'
 
+const MONTHS_RU = [
+  'Январь',
+  'Февраль',
+  'Март',
+  'Апрель',
+  'Май',
+  'Июнь',
+  'Июль',
+  'Август',
+  'Сентябрь',
+  'Октябрь',
+  'Ноябрь',
+  'Декабрь',
+]
+
 export function formatDateRu(iso: string | null | undefined): string {
   if (!iso || iso === '—') return '—'
   const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})/)
   if (!match) return iso
   return `${match[3]}.${match[2]}.${match[1]}`
+}
+
+export function formatMonthFullRu(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number)
+  if (!y || !m || m < 1 || m > 12) return monthKey
+  return `${MONTHS_RU[m - 1]} ${y}`
+}
+
+export function formatShortMonthAxis(monthKey: string): string {
+  const [y, m] = monthKey.split('-')
+  if (!y || !m) return monthKey
+  return `${m}.${y.slice(-2)}`
 }
 
 export function formatDateTimeRu(iso: string | null | undefined): string {

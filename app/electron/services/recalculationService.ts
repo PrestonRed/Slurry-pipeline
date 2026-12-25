@@ -1,4 +1,8 @@
-import { evaluateForecastDeviation, evaluatePipeStatus } from '../../src/domain/calcEngine'
+import {
+  currentLocalDateIso,
+  evaluateForecastDeviation,
+  evaluatePipeStatus,
+} from '../../src/domain/calcEngine'
 import type { PipeStatusDto } from '../../src/domain/types'
 import type { DictionaryDao } from '../dao/dictionaryDao'
 import type { EquipmentDao, PipeEntity } from '../dao/equipmentDao'
@@ -18,9 +22,10 @@ export class RecalculationService {
   }
 
   public recalculatePipeEntity(pipe: PipeEntity, referenceDateIso?: string): PipeStatusDto {
-    const refDate = referenceDateIso ?? new Date().toISOString().slice(0, 10)
+    const refDate = referenceDateIso ?? currentLocalDateIso()
     const settings = this.dictionaryDao.getWearSettings()
     const sectors = this.dictionaryDao.listSectors()
+    const pointOverrides = this.dictionaryDao.listPointOverrides()
     const featureFactors = this.dictionaryDao.listFeatureFactors()
     const thresholds = this.dictionaryDao.getCriticalityGroup(pipe.group_code)
     const cascade = this.dictionaryDao.resolveCascadeRate({
@@ -53,6 +58,7 @@ export class RecalculationService {
       thresholds,
       settings,
       sectors,
+      point_overrides: pointOverrides,
       feature_factors: featureFactors,
       repairs,
       measurements: calcSeries,
@@ -75,10 +81,25 @@ export class RecalculationService {
   }
 
   public recalculateAll(referenceDateIso?: string): number {
+    const refDate = referenceDateIso ?? currentLocalDateIso()
     const pipes = this.equipmentDao.listAllPipes()
     for (const pipe of pipes) {
-      this.recalculatePipeEntity(pipe, referenceDateIso)
+      this.recalculatePipeEntity(pipe, refDate)
     }
     return pipes.length
+  }
+
+  /**
+   * FR-044: Guarantees all pipe_statuses are calculated on the current calendar date.
+   * Recomputes only stale or missing statuses on startup / day rollover.
+   */
+  public ensureFreshForToday(todayIso?: string): number {
+    const targetDate = todayIso ?? currentLocalDateIso()
+    const staleIds = this.measurementDao.listStalePipeIds(targetDate)
+    if (staleIds.length === 0) return 0
+    for (const id of staleIds) {
+      this.recalculatePipe(id, targetDate)
+    }
+    return staleIds.length
   }
 }

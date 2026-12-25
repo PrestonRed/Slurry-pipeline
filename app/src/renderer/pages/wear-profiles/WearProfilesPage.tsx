@@ -1,21 +1,33 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, InlineMessage, InputNumber, Switch, Table, Tag, Typography } from 'svs-react-ui'
 import type { TableColProps } from 'svs-react-ui'
 import { CheckIconM } from 'svs-react-ui/icons'
+import { validateSectorsCoverage } from '@domain/calcEngine'
 import type {
   FeatureWearFactorDto,
+  PipelineBriefDto,
+  ScopeLevel,
   WearConfigDto,
   WearRateOverrideDto,
+  WearSectorPointOverrideDto,
   WearSectorProfileDto,
   WearSettingsDto,
 } from '@domain/types'
+import { SectorProfileEditor } from '@/features/edit-wear-sectors/SectorProfileEditor'
 import { slurryClient } from '@/shared/api/slurryClient'
+
+interface PipelineRateRow extends PipelineBriefDto {
+  effective_rate: number
+  is_custom: boolean
+}
 
 export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
   const [config, setConfig] = useState<WearConfigDto | null>(null)
   const [globalRate, setGlobalRate] = useState(4.5)
+  const [pipelineRates, setPipelineRates] = useState<Record<number, number | null>>({})
   const [settings, setSettings] = useState<WearSettingsDto | null>(null)
   const [sectors, setSectors] = useState<WearSectorProfileDto[]>([])
+  const [pointOverrides, setPointOverrides] = useState<WearSectorPointOverrideDto[]>([])
   const [factors, setFactors] = useState<FeatureWearFactorDto[]>([])
   const [saving, setSaving] = useState(false)
   const [savedMsg, setSavedMsg] = useState('')
@@ -28,8 +40,18 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
       setConfig(data)
       const g = data.overrides.find((o) => o.scope_level === 'global')
       setGlobalRate(g?.rate_mm_per_year ?? 4.5)
+
+      const pvRateMap: Record<number, number | null> = {}
+      for (const pv of data.pipelines) {
+        const hit = data.overrides.find(
+          (o) => o.scope_level === 'pipeline' && o.scope_id === pv.id,
+        )
+        pvRateMap[pv.id] = hit ? hit.rate_mm_per_year : null
+      }
+      setPipelineRates(pvRateMap)
       setSettings(data.settings)
       setSectors(data.sectors)
+      setPointOverrides(data.point_overrides)
       setFactors(data.feature_factors)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось загрузить настройки износа.')
@@ -40,14 +62,30 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
     void loadConfig()
   }, [loadConfig])
 
+  const sectorError = useMemo(() => validateSectorsCoverage(sectors), [sectors])
+
   const handleSave = async () => {
-    if (!settings) return
+    if (!settings || !config || sectorError) return
     setSaving(true)
     setError('')
     setSavedMsg('')
     try {
+      const overridesPayload: {
+        scope_level: ScopeLevel
+        scope_id: number
+        rate_mm_per_year: number | null
+      }[] = [{ scope_level: 'global', scope_id: 0, rate_mm_per_year: globalRate }]
+
+      for (const pv of config.pipelines) {
+        overridesPayload.push({
+          scope_level: 'pipeline',
+          scope_id: pv.id,
+          rate_mm_per_year: pipelineRates[pv.id] ?? null,
+        })
+      }
+
       const res = await slurryClient.saveWearConfig({
-        overrides: [{ scope_level: 'global', scope_id: 0, rate_mm_per_year: globalRate }],
+        overrides: overridesPayload,
         settings,
         sectors: sectors.map(({ name, start_deg, end_deg, factor, sort_order }) => ({
           name,
@@ -57,6 +95,7 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
           sort_order,
         })),
         feature_factors: factors,
+        point_overrides: pointOverrides,
       })
       setSavedMsg(`Параметры износа сохранены. Пересчитано труб: ${res.recalculated_pipes}.`)
       await loadConfig()
@@ -67,53 +106,119 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
     }
   }
 
-  const overrideCols: TableColProps<WearRateOverrideDto>[] = [
-    { name: 'scope_level', title: 'Уровень', width: 130 },
-    { name: 'scope_label', title: 'Объект', width: 250 },
+  const pipelineRows = useMemo<PipelineRateRow[]>(() => {
+    if (!config) return []
+    return config.pipelines.map((pv) => {
+      const custom = pipelineRates[pv.id]
+      const isCustom = custom !== null && custom !== undefined
+      return {
+        ...pv,
+        effective_rate: isCustom ? custom : globalRate,
+        is_custom: isCustom,
+      }
+    })
+  }, [config, pipelineRates, globalRate])
+
+  const lowerOverrides = useMemo(
+    () =>
+      (config?.overrides ?? []).filter(
+        (o) => o.scope_level !== 'global' && o.scope_level !== 'pipeline',
+      ),
+    [config],
+  )
+
+  const pvRateCols: TableColProps<PipelineRateRow>[] = [
     {
-      name: 'rate_mm_per_year',
-      title: 'Скорость, мм/год',
-      width: 170,
-      render: (v) => <b>{Number(v).toFixed(2)} мм/год</b>,
+      name: 'name',
+      title: 'Пульповод',
+      width: 240,
+      render: (v, r) => (
+        <Typography styleType="body-2" weight="semibold">
+          {String(v)} <span style={{ opacity: 0.65 }}>(Ду {r.diameter_mm})</span>
+        </Typography>
+      ),
+    },
+    {
+      name: 'effective_rate',
+      title: 'Ставка износа, мм/год',
+      width: 175,
+      render: (_, r) => (
+        <InputNumber
+          size="s"
+          wrapperStyle={{ width: '100%' }}
+          value={r.effective_rate}
+          min={0.1}
+          max={40}
+          step={0.5}
+          precision={2}
+          disabled={!canEdit}
+          onChange={(v) => {
+            if (typeof v === 'number') {
+              setSavedMsg('')
+              setPipelineRates((prev) => ({ ...prev, [r.id]: v }))
+            }
+          }}
+        />
+      ),
+    },
+    {
+      name: 'diameter_mm',
+      title: 'В месяц',
+      width: 120,
+      render: (_, r) => `${(r.effective_rate / 12).toFixed(3)} мм/мес`,
+    },
+    {
+      name: 'is_custom',
+      title: 'Источник',
+      width: 165,
+      render: (_, r) =>
+        r.is_custom ? (
+          <Tag.StatusTag status="edited" variant="outline" size="s" closable={false}>
+            Индивидуальная
+          </Tag.StatusTag>
+        ) : (
+          <Tag.StatusTag status="neutral" variant="outline" size="s" closable={false}>
+            Наследуется ({globalRate.toFixed(2)})
+          </Tag.StatusTag>
+        ),
     },
     {
       name: 'id',
-      title: 'В месяц',
-      width: 150,
-      render: (_, r) => `${(r.rate_mm_per_year / 12).toFixed(3)} мм/мес`,
-    },
-    {
-      name: 'scope_id',
-      title: 'Источник',
-      render: () => (
-        <Tag.StatusTag status="edited" variant="outline" size="s" closable={false}>
-          Собственное значение
-        </Tag.StatusTag>
-      ),
+      title: '',
+      width: 110,
+      render: (_, r) =>
+        canEdit && r.is_custom ? (
+          <Button
+            htmlType="button"
+            styleType="link"
+            size="s"
+            onClick={() => {
+              setSavedMsg('')
+              setPipelineRates((prev) => ({ ...prev, [r.id]: null }))
+            }}
+          >
+            Сбросить
+          </Button>
+        ) : null,
     },
   ]
 
-  const topBottomFactor = sectors[0]?.factor ?? 1.0
-  const sideFactor = sectors[1]?.factor ?? 1.0
+  const lowerCols: TableColProps<WearRateOverrideDto>[] = [
+    { name: 'scope_level', title: 'Уровень', width: 120 },
+    { name: 'scope_label', title: 'Объект', width: 280 },
+    {
+      name: 'rate_mm_per_year',
+      title: 'Скорость, мм/год',
+      width: 150,
+      render: (v) => <b>{Number(v).toFixed(2)} мм/год</b>,
+    },
+  ]
+
   const cornerFactor = factors.find((f) => f.feature_key === 'is_corner')?.factor ?? 1.0
   const crossingFactor = factors.find((f) => f.feature_key === 'is_crossing')?.factor ?? 1.0
 
-  const updateTopBottom = (nextVal: number) => {
-    setSectors((prev) =>
-      prev.map((s, idx) => (idx === 0 || idx === 2 ? { ...s, factor: nextVal } : s)),
-    )
-  }
-
-  const updateSides = (nextVal: number) => {
-    setSectors((prev) =>
-      prev.map((s, idx) => (idx === 1 || idx === 3 ? { ...s, factor: nextVal } : s)),
-    )
-  }
-
   const updateFactor = (key: string, nextVal: number) => {
-    setFactors((prev) =>
-      prev.map((f) => (f.feature_key === key ? { ...f, factor: nextVal } : f)),
-    )
+    setFactors((prev) => prev.map((f) => (f.feature_key === key ? { ...f, factor: nextVal } : f)))
   }
 
   if (!settings || !config) {
@@ -125,38 +230,55 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
   return (
     <div className="field-stack" style={{ gap: 16 }}>
       {error ? <InlineMessage status="error" type="colorful" closable={false} text={error} /> : null}
-      {savedMsg ? <InlineMessage status="success" type="colorful" closable={false} text={savedMsg} /> : null}
+      {savedMsg ? (
+        <InlineMessage status="success" type="colorful" closable={false} text={savedMsg} />
+      ) : null}
 
       <div className="surface-panel field-stack" style={{ gap: 12 }}>
         <div className="toolbar-row">
-          <div>
+          <div className="field-stack" style={{ gap: 2 }}>
             <Typography styleType="title-3" weight="bold">
-              Каскад базовой скорости износа
+              Ставки износа по каждому пульповоду и каскад
             </Typography>
             <Typography styleType="caption-1">
-              Глобально → Пульповод → Линия → Пикет → Труба (авторасчёт мм/мес)
+              Задайте глобальную базу и индивидуальную скорость износа (мм/год) для любого пульповода
             </Typography>
           </div>
-          {canEdit ? (
-            <div style={{ width: 190 }}>
-              <Typography styleType="caption-2">Глобально (мм/год)</Typography>
-              <InputNumber
+          <div className="toolbar-group" style={{ gap: 12 }}>
+            {canEdit ? (
+              <div style={{ width: 180 }}>
+                <Typography styleType="caption-2">Глобально (мм/год)</Typography>
+                <InputNumber
+                  size="m"
+                  wrapperStyle={{ width: '100%' }}
+                  value={globalRate}
+                  min={0.1}
+                  max={40}
+                  step={0.5}
+                  precision={2}
+                  onChange={(v) => setGlobalRate(typeof v === 'number' ? v : 4.5)}
+                />
+              </div>
+            ) : null}
+            {canEdit ? (
+              <Button
+                htmlType="button"
+                styleType="primary"
                 size="m"
-                wrapperStyle={{ width: '100%' }}
-                value={globalRate}
-                min={0.1}
-                max={30}
-                step={0.5}
-                precision={2}
-                onChange={(v) => setGlobalRate(typeof v === 'number' ? v : 4.5)}
-              />
-            </div>
-          ) : null}
+                disabled={saving || Boolean(sectorError)}
+                beforeContent={<CheckIconM />}
+                onClick={() => void handleSave()}
+              >
+                {saving ? 'Пересчёт...' : 'Сохранить и пересчитать'}
+              </Button>
+            ) : null}
+          </div>
         </div>
-        <div className="table-scroll-x">
-          <Table<WearRateOverrideDto>
-            cols={overrideCols}
-            data={config.overrides}
+
+        <div className="table-scroll-x" style={{ maxHeight: 320, overflowY: 'auto' }}>
+          <Table<PipelineRateRow>
+            cols={pvRateCols}
+            data={pipelineRows}
             keyName="id"
             hiddenHeader
             hiddenFooter
@@ -164,12 +286,31 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
             width="100%"
           />
         </div>
+
+        {lowerOverrides.length > 0 ? (
+          <div className="field-stack" style={{ gap: 6 }}>
+            <Typography styleType="caption-1" weight="semibold">
+              Индивидуальные переопределения на уровне Линия / Пикет / Труба ({lowerOverrides.length})
+            </Typography>
+            <div className="table-scroll-x">
+              <Table<WearRateOverrideDto>
+                cols={lowerCols}
+                data={lowerOverrides}
+                keyName="id"
+                hiddenHeader
+                hiddenFooter
+                size="s"
+                width="100%"
+              />
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="two-col-grid">
         <div className="surface-panel field-stack" style={{ gap: 12 }}>
           <Typography styleType="subtitle-1" weight="bold">
-            Секторный профиль и сетка точек
+            Секторный профиль и индивидуальные точки сечения
           </Typography>
           <div className="toolbar-row">
             <Typography styleType="body-2">Смещение сетки точек на полшага (от «12 часов»)</Typography>
@@ -186,101 +327,24 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
             />
           </div>
 
-          <div className="sector-preview-box">
-            <svg width="112" height="112" viewBox="0 0 120 120" aria-label="Секторный профиль износа">
-              <circle cx="60" cy="60" r="46" fill="none" stroke="#94a3b8" strokeWidth="10" strokeOpacity="0.25" />
-              <path
-                d="M 38 20 A 46 46 0 0 1 82 20"
-                fill="none"
-                stroke={topBottomFactor === 0 ? '#16a34a' : '#f59e0b'}
-                strokeWidth="10"
-                strokeLinecap="round"
-              />
-              <path
-                d="M 82 100 A 46 46 0 0 1 38 100"
-                fill="none"
-                stroke={topBottomFactor === 0 ? '#16a34a' : '#f59e0b'}
-                strokeWidth="10"
-                strokeLinecap="round"
-              />
-              <path
-                d="M 96 32 A 46 46 0 0 1 96 88"
-                fill="none"
-                stroke={sideFactor >= 1.3 ? '#dc2626' : '#0284c7'}
-                strokeWidth="10"
-                strokeLinecap="round"
-              />
-              <path
-                d="M 24 88 A 46 46 0 0 1 24 32"
-                fill="none"
-                stroke={sideFactor >= 1.3 ? '#dc2626' : '#0284c7'}
-                strokeWidth="10"
-                strokeLinecap="round"
-              />
-              {Array.from({ length: 8 }, (_, idx) => {
-                const deg = idx * 45 + (settings.angular_offset_mode === 'half_step' ? 22.5 : 0)
-                const rad = ((deg - 90) * Math.PI) / 180
-                return (
-                  <circle
-                    key={idx}
-                    cx={60 + 46 * Math.cos(rad)}
-                    cy={60 + 46 * Math.sin(rad)}
-                    r="4"
-                    fill="#ffffff"
-                    stroke="#002f6c"
-                    strokeWidth="2"
-                  />
-                )
-              })}
-              <text x="60" y="57" textAnchor="middle" fontSize="10" fontWeight="700" fill="currentColor">
-                {settings.angular_offset_mode === 'half_step' ? '+22,5°' : '0°'}
-              </text>
-              <text x="60" y="70" textAnchor="middle" fontSize="9" fill="#64748b">
-                N = 8
-              </text>
-            </svg>
-            <div className="field-stack" style={{ gap: 4 }}>
-              <Typography styleType="body-2" weight="semibold">
-                Пример для угловой трубы:
-              </Typography>
-              <Typography styleType="caption-1">
-                Боковые (3ч / 9ч): <b>{(globalRate * cornerFactor * sideFactor).toFixed(2)} мм/год</b>
-              </Typography>
-              <Typography styleType="caption-1">
-                Верх / Низ (12ч / 6ч): <b>{(globalRate * cornerFactor * topBottomFactor).toFixed(2)} мм/год</b>
-              </Typography>
-            </div>
-          </div>
+          <SectorProfileEditor
+            sectors={sectors}
+            pointOverrides={pointOverrides}
+            availablePointCounts={config.available_point_counts}
+            settings={settings}
+            baseRate={globalRate}
+            canEdit={canEdit}
+            onChangeSectors={setSectors}
+            onChangePointOverrides={setPointOverrides}
+          />
+        </div>
+
+        <div className="surface-panel field-stack" style={{ gap: 12 }}>
+          <Typography styleType="subtitle-1" weight="bold">
+            Коэффициенты признаков, история замеров и отклонения
+          </Typography>
 
           <div className="modal-grid-2">
-            <div className="modal-field">
-              <span className="modal-field__label">Коэф. Верх / Низ</span>
-              <InputNumber
-                size="m"
-                wrapperStyle={{ width: '100%' }}
-                value={topBottomFactor}
-                min={0}
-                max={5}
-                step={0.1}
-                precision={1}
-                disabled={!canEdit}
-                onChange={(v) => updateTopBottom(typeof v === 'number' ? v : 0)}
-              />
-            </div>
-            <div className="modal-field">
-              <span className="modal-field__label">Коэф. Боковые (3ч / 9ч)</span>
-              <InputNumber
-                size="m"
-                wrapperStyle={{ width: '100%' }}
-                value={sideFactor}
-                min={0}
-                max={5}
-                step={0.1}
-                precision={1}
-                disabled={!canEdit}
-                onChange={(v) => updateSides(typeof v === 'number' ? v : 1)}
-              />
-            </div>
             <div className="modal-field">
               <span className="modal-field__label">Коэф. «Угловая»</span>
               <InputNumber
@@ -310,20 +374,18 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
               />
             </div>
           </div>
-        </div>
 
-        <div className="surface-panel field-stack" style={{ gap: 12 }}>
-          <Typography styleType="subtitle-1" weight="bold">
-            Прогноз по истории замеров и контроль отклонений
-          </Typography>
           <div className="toolbar-row">
-            <Typography styleType="body-2">Прогноз по истории замеров (с приведением разворота 180°)</Typography>
+            <Typography styleType="body-2">
+              Прогноз по истории замеров (с приведением разворота 180°)
+            </Typography>
             <Switch
               checked={settings.historical_enabled}
               disabled={!canEdit}
               onChange={(e) => setSettings({ ...settings, historical_enabled: e.target.checked })}
             />
           </div>
+
           <div className="modal-grid-2">
             <div className="modal-field">
               <span className="modal-field__label">Последовательных лет истории</span>
@@ -336,7 +398,10 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
                 step={1}
                 disabled={!canEdit || !settings.historical_enabled}
                 onChange={(v) =>
-                  setSettings({ ...settings, min_consecutive_years: typeof v === 'number' ? v : 3 })
+                  setSettings({
+                    ...settings,
+                    min_consecutive_years: typeof v === 'number' ? v : 3,
+                  })
                 }
               />
             </div>
@@ -370,7 +435,10 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
                 precision={1}
                 disabled={!canEdit}
                 onChange={(v) =>
-                  setSettings({ ...settings, deviation_threshold_mm: typeof v === 'number' ? v : 1.5 })
+                  setSettings({
+                    ...settings,
+                    deviation_threshold_mm: typeof v === 'number' ? v : 1.5,
+                  })
                 }
               />
             </div>
@@ -385,26 +453,14 @@ export const WearProfilesPage: React.FC<{ canEdit: boolean }> = ({ canEdit }) =>
                 step={5}
                 disabled={!canEdit}
                 onChange={(v) =>
-                  setSettings({ ...settings, deviation_threshold_pct: typeof v === 'number' ? v : 30 })
+                  setSettings({
+                    ...settings,
+                    deviation_threshold_pct: typeof v === 'number' ? v : 30,
+                  })
                 }
               />
             </div>
           </div>
-
-          {canEdit ? (
-            <div style={{ marginTop: 'auto', paddingTop: 6 }}>
-              <Button
-                htmlType="button"
-                styleType="primary"
-                size="m"
-                disabled={saving}
-                beforeContent={<CheckIconM />}
-                onClick={() => void handleSave()}
-              >
-                {saving ? 'Пересчёт...' : 'Сохранить и пересчитать пульповоды'}
-              </Button>
-            </div>
-          ) : null}
         </div>
       </div>
     </div>

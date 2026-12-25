@@ -265,7 +265,7 @@ export const HierarchyObjectModal: React.FC<HierarchyObjectModalProps> = ({
               </div>
             ) : null}
             <div className="modal-field">
-              <span className="modal-field__label">Запись в историю ремонтов (опционально)</span>
+              <span className="modal-field__label">Запись в историю замен и разворотов (М / Р)</span>
               <Input
                 size="m"
                 wrapperStyle={{ width: '100%' }}

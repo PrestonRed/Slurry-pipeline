@@ -1,14 +1,22 @@
 import {
+  addMonthsIso,
+  currentLocalDateIso,
+  formatMonthRuFromIso,
+} from '../../src/domain/calcEngine'
+import {
   ConflictDuplicateError,
   DeleteHasChildrenError,
   NotFoundError,
   ValidationError,
 } from '../../src/domain/errors'
-import { parseRepairEntry } from '../../src/domain/normalization'
+import { naturalCompareRu, parseRepairEntry } from '../../src/domain/normalization'
 import {
-  CALC_MODE,
   PIPE_STATUS,
+  type ActionCode,
   type EquipmentTreeDto,
+  type Forecast24mBucketDto,
+  type MatrixFilterKey,
+  type MatrixKpiDto,
   type MatrixLineNodeDto,
   type MatrixOverviewDto,
   type MatrixPicketNodeDto,
@@ -18,6 +26,7 @@ import {
 } from '../../src/domain/types'
 import type { AccessDao } from '../dao/accessDao'
 import type { PortableDatabase } from '../dao/database'
+import type { DictionaryDao } from '../dao/dictionaryDao'
 import type { EquipmentDao, PipeEntity } from '../dao/equipmentDao'
 import type { MeasurementDao } from '../dao/measurementDao'
 import type { RbacGuard } from './rbacGuard'
@@ -39,6 +48,8 @@ function aggregateStatus(pipes: PipeSummaryDto[]): {
   status_code: PipeStatusCode
   min_thickness_mm: number | null
   remaining_months: number | null
+  due_date: string
+  due_date_iso: string | null
   replace_count: number
   turn_count: number
 } {
@@ -47,6 +58,8 @@ function aggregateStatus(pipes: PipeSummaryDto[]): {
       status_code: PIPE_STATUS.NODATA,
       min_thickness_mm: null,
       remaining_months: null,
+      due_date: '—',
+      due_date_iso: null,
       replace_count: 0,
       turn_count: 0,
     }
@@ -60,14 +73,61 @@ function aggregateStatus(pipes: PipeSummaryDto[]): {
   const rems = pipes
     .map((p) => p.status.remaining_months)
     .filter((v): v is number => v !== null)
+  const dueIsos = pipes
+    .map((p) => p.status.due_date_iso)
+    .filter((v): v is string => v !== null)
+    .toSorted((a, b) => a.localeCompare(b))
+  const earliestDueIso = dueIsos[0] ?? null
 
   return {
     status_code: worst.status.status_code,
     min_thickness_mm: mins.length > 0 ? Math.min(...mins) : null,
     remaining_months: rems.length > 0 ? Math.min(...rems) : null,
+    due_date: formatMonthRuFromIso(earliestDueIso),
+    due_date_iso: earliestDueIso,
     replace_count: pipes.filter((p) => p.status.status_code === PIPE_STATUS.REPLACE).length,
     turn_count: pipes.filter((p) => p.status.status_code === PIPE_STATUS.TURN).length,
   }
+}
+
+function buildForecast24m(pipes: PipeSummaryDto[], todayIso: string): Forecast24mBucketDto[] {
+  const buckets: Forecast24mBucketDto[] = []
+  const byKey = new Map<string, Forecast24mBucketDto>()
+
+  for (let i = 0; i < 24; i += 1) {
+    const iso = addMonthsIso(todayIso, i)
+    const monthKey = iso.slice(0, 7)
+    const bucket: Forecast24mBucketDto = {
+      month_key: monthKey,
+      label: formatMonthRuFromIso(iso),
+      turn_count: 0,
+      replace_count: 0,
+      overdue_included: 0,
+    }
+    buckets.push(bucket)
+    byKey.set(monthKey, bucket)
+  }
+
+  const m0 = buckets[0]
+  for (const p of pipes) {
+    const dueIso = p.status.due_date_iso
+    const action = p.status.next_action_code
+    if (!dueIso || !action) continue
+    const dueYm = dueIso.slice(0, 7)
+    if (dueYm < m0.month_key) {
+      if (action === 'replace') m0.replace_count += 1
+      else m0.turn_count += 1
+      m0.overdue_included += 1
+    } else {
+      const target = byKey.get(dueYm)
+      if (target) {
+        if (action === 'replace') target.replace_count += 1
+        else target.turn_count += 1
+      }
+    }
+  }
+
+  return buckets
 }
 
 export class EquipmentService {
@@ -80,6 +140,7 @@ export class EquipmentService {
     private readonly accessDao: AccessDao,
     private readonly rbac: RbacGuard,
     private readonly recalc: RecalculationService,
+    private readonly dictionaryDao?: DictionaryDao,
   ) {}
 
   private buildPipeSummaries(entities: PipeEntity[]): PipeSummaryDto[] {
@@ -115,10 +176,10 @@ export class EquipmentService {
     })
   }
 
-  private groupIntoTree(
-    summaries: PipeSummaryDto[],
-    sortBy: 'criticality' | 'name',
-  ): MatrixPipelineNodeDto[] {
+  /**
+   * Groups pipes into 4-level hierarchy strictly sorted in natural numeric order (FR-042).
+   */
+  private groupIntoTree(summaries: PipeSummaryDto[]): MatrixPipelineNodeDto[] {
     const catalog = new Map(this.equipmentDao.listRegulationCatalog().map((p) => [p.id, p]))
     const pvMap = new Map<number, PipeSummaryDto[]>()
     for (const p of summaries) {
@@ -147,12 +208,7 @@ export class EquipmentService {
 
         const pickets: MatrixPicketNodeDto[] = []
         for (const [pkId, pkPipes] of pkMap.entries()) {
-          const sortedPipes = pkPipes.toSorted((a, b) =>
-            sortBy === 'name'
-              ? a.label.localeCompare(b.label, 'ru')
-              : statusRank(a.status.status_code) - statusRank(b.status.status_code) ||
-                a.label.localeCompare(b.label, 'ru'),
-          )
+          const sortedPipes = pkPipes.toSorted((a, b) => naturalCompareRu(a.label, b.label))
           const agg = aggregateStatus(sortedPipes)
           pickets.push({
             id: pkId,
@@ -162,12 +218,7 @@ export class EquipmentService {
           })
         }
 
-        const sortedPickets = pickets.toSorted((a, b) =>
-          sortBy === 'name'
-            ? a.name.localeCompare(b.name, 'ru')
-            : statusRank(a.status_code) - statusRank(b.status_code) ||
-              a.name.localeCompare(b.name, 'ru'),
-        )
+        const sortedPickets = pickets.toSorted((a, b) => naturalCompareRu(a.name, b.name))
         const lineAgg = aggregateStatus(linePipes)
         lines.push({
           id: lineId,
@@ -178,12 +229,7 @@ export class EquipmentService {
         })
       }
 
-      const sortedLines = lines.toSorted((a, b) =>
-        sortBy === 'name'
-          ? a.name.localeCompare(b.name, 'ru')
-          : statusRank(a.status_code) - statusRank(b.status_code) ||
-            a.name.localeCompare(b.name, 'ru'),
-      )
+      const sortedLines = lines.toSorted((a, b) => naturalCompareRu(a.name, b.name))
       const pvAgg = aggregateStatus(pvPipes)
       pipelines.push({
         id: pvId,
@@ -195,38 +241,106 @@ export class EquipmentService {
       })
     }
 
-    return pipelines.toSorted((a, b) =>
-      sortBy === 'name'
-        ? a.name.localeCompare(b.name, 'ru')
-        : statusRank(a.status_code) - statusRank(b.status_code) || a.name.localeCompare(b.name, 'ru'),
+    return pipelines.toSorted((a, b) => naturalCompareRu(a.name, b.name))
+  }
+
+  private resolveAlertHorizonLabel(): string {
+    if (!this.dictionaryDao) return '6 мес.'
+    const groups = this.dictionaryDao.listCriticalityGroups()
+    const horizons = Array.from(new Set(groups.map((g) => g.alert_horizon_months))).toSorted(
+      (a, b) => a - b,
     )
+    if (horizons.length === 0) return '6 мес.'
+    if (horizons.length === 1) return `${horizons[0]} мес.`
+    return `${horizons[0]}–${horizons[horizons.length - 1]} мес.`
   }
 
   public getMatrixOverview(params?: {
-    filter?: 'all' | 'replace' | 'turn' | 'approaching' | 'deviation' | 'historical'
+    filter?: MatrixFilterKey
     search?: string
-    sort_by?: 'criticality' | 'name'
+    show_bandages?: boolean
+    due_month?: string | null
+    due_action?: ActionCode | null
   }): MatrixOverviewDto {
-    const allSummaries = this.buildPipeSummaries(this.equipmentDao.listAllPipes())
-    const kpi = {
+    const todayIso = currentLocalDateIso()
+    this.recalc.ensureFreshForToday(todayIso)
+
+    const allEntities = this.equipmentDao.listAllPipes()
+    const hiddenBandagesCount = allEntities.filter((p) => p.is_bandage).length
+    const showBandages = Boolean(params?.show_bandages)
+
+    const visibleEntities = allEntities.filter(
+      (p) => !p.is_angle_marker && (showBandages || !p.is_bandage),
+    )
+    const allSummaries = this.buildPipeSummaries(visibleEntities)
+
+    const currentYear = todayIso.slice(0, 4)
+    const measuredThisYearIds = this.measurementDao.listPipesMeasuredInYear(currentYear)
+    const measurablePipes = allSummaries.filter((p) => p.is_measurable && !p.is_bandage)
+    const measuredThisYearCount = measurablePipes.filter((p) => measuredThisYearIds.has(p.id)).length
+    const coveragePct =
+      measurablePipes.length > 0
+        ? Math.round((measuredThisYearCount / measurablePipes.length) * 100)
+        : 0
+
+    const kpi: MatrixKpiDto = {
       total: allSummaries.length,
-      replace: allSummaries.filter((p) => p.status.status_code === PIPE_STATUS.REPLACE).length,
-      turn: allSummaries.filter((p) => p.status.status_code === PIPE_STATUS.TURN).length,
-      approaching: allSummaries.filter((p) => p.status.is_approaching).length,
-      deviation: allSummaries.filter((p) => p.status.has_deviation).length,
-      historical: allSummaries.filter((p) => p.status.calc_mode === CALC_MODE.HISTORICAL).length,
+      replace_total: allSummaries.filter((p) => p.status.status_code === PIPE_STATUS.REPLACE).length,
+      replace_emergency: allSummaries.filter(
+        (p) => p.status.status_code === PIPE_STATUS.REPLACE && p.status.is_emergency,
+      ).length,
+      turn_total: allSummaries.filter((p) => p.status.status_code === PIPE_STATUS.TURN).length,
+      operate_total: allSummaries.filter((p) => p.status.status_code === PIPE_STATUS.OPERATE).length,
+      operate_approaching_replace: allSummaries.filter(
+        (p) =>
+          p.status.status_code === PIPE_STATUS.OPERATE && p.status.approaching_action === 'replace',
+      ).length,
+      operate_approaching_turn: allSummaries.filter(
+        (p) =>
+          p.status.status_code === PIPE_STATUS.OPERATE && p.status.approaching_action === 'turn',
+      ).length,
+      alert_horizon_label: this.resolveAlertHorizonLabel(),
+      error_deviation_total: allSummaries.filter((p) => p.status.has_deviation).length,
+      error_negative_dynamics: allSummaries.filter((p) => p.status.has_negative_dynamics).length,
+      coverage_measured_this_year: measuredThisYearCount,
+      coverage_measurable_total: measurablePipes.length,
+      coverage_pct: coveragePct,
+      hidden_bandages_count: hiddenBandagesCount,
     }
+
+    const forecast24m = buildForecast24m(allSummaries, todayIso)
+    const m0Key = forecast24m[0]?.month_key ?? todayIso.slice(0, 7)
 
     const filter = params?.filter ?? 'all'
     const search = (params?.search ?? '').trim().toLowerCase()
-    const sortBy = params?.sort_by ?? 'criticality'
+    const dueMonth = params?.due_month ?? null
+    const dueAction = params?.due_action ?? null
 
     const filtered = allSummaries.filter((p) => {
       if (filter === 'replace' && p.status.status_code !== PIPE_STATUS.REPLACE) return false
       if (filter === 'turn' && p.status.status_code !== PIPE_STATUS.TURN) return false
-      if (filter === 'approaching' && !p.status.is_approaching) return false
-      if (filter === 'deviation' && !p.status.has_deviation) return false
-      if (filter === 'historical' && p.status.calc_mode !== CALC_MODE.HISTORICAL) return false
+      if (filter === 'operate' && p.status.status_code !== PIPE_STATUS.OPERATE) return false
+      if (filter === 'error' && !p.status.has_deviation && !p.status.has_negative_dynamics) {
+        return false
+      }
+      if (
+        filter === 'coverage_missing' &&
+        (!p.is_measurable || p.is_bandage || measuredThisYearIds.has(p.id))
+      ) {
+        return false
+      }
+      if (dueMonth) {
+        const dueIso = p.status.due_date_iso
+        const action = p.status.next_action_code
+        if (!dueIso || !action) return false
+        if (dueAction && action !== dueAction) return false
+        const dueYm = dueIso.slice(0, 7)
+        if (dueMonth === m0Key) {
+          if (dueYm > m0Key) return false
+        } else if (dueYm !== dueMonth) {
+          return false
+        }
+      }
       if (search) {
         const hay =
           `${p.pipeline_name} ${p.line_name} ${p.picket_name} ${p.label} ${p.status.recommendation}`.toLowerCase()
@@ -237,14 +351,16 @@ export class EquipmentService {
 
     return {
       kpi,
-      pipelines: this.groupIntoTree(filtered, sortBy),
+      forecast_24m: forecast24m,
+      pipelines: this.groupIntoTree(filtered),
     }
   }
 
   public getEquipmentTree(): EquipmentTreeDto {
+    this.recalc.ensureFreshForToday()
     const allSummaries = this.buildPipeSummaries(this.equipmentDao.listAllPipes())
     return {
-      pipelines: this.groupIntoTree(allSummaries, 'name'),
+      pipelines: this.groupIntoTree(allSummaries),
       regulation_catalog: this.equipmentDao.listRegulationCatalog(),
     }
   }
@@ -264,8 +380,15 @@ export class EquipmentService {
     initial_repair?: string
   }): { created_pipe_id: number } {
     const actor = this.rbac.requireEditor()
-    if (!input.pv_name.trim() || !input.line_name.trim() || !input.picket_name.trim() || !input.pipe_label.trim()) {
-      throw new ValidationError('Заполните обязательные поля: Пульповод, Линия, Пикет и Обозначение трубы.')
+    if (
+      !input.pv_name.trim() ||
+      !input.line_name.trim() ||
+      !input.picket_name.trim() ||
+      !input.pipe_label.trim()
+    ) {
+      throw new ValidationError(
+        'Заполните обязательные поля: Пульповод, Линия, Пикет и Обозначение трубы.',
+      )
     }
 
     const createdPipe = this.db.transaction(() => {
@@ -310,7 +433,7 @@ export class EquipmentService {
         )
         this.measurementDao.upsertMeasurement({
           pipe_id: pipe.id,
-          measured_at: new Date().toISOString().slice(0, 10),
+          measured_at: currentLocalDateIso(),
           points,
           source: 'manual',
           created_by: actor.login,
@@ -339,6 +462,9 @@ export class EquipmentService {
     label: string
     group_code: 'К-1' | 'К-2' | 'К-3'
     length_m: number | null
+    latitude?: string | null
+    longitude?: string | null
+    custom_period_months?: number | null
     is_corner: boolean
     is_crossing: boolean
     is_bandage: boolean
@@ -365,6 +491,12 @@ export class EquipmentService {
         picket_id: picket.id,
         label: input.label,
         length_m: input.length_m,
+        latitude: input.latitude !== undefined ? input.latitude : existing.latitude,
+        longitude: input.longitude !== undefined ? input.longitude : existing.longitude,
+        custom_period_months:
+          input.custom_period_months !== undefined
+            ? input.custom_period_months
+            : existing.custom_period_months,
         group_code: input.group_code,
         is_corner: input.is_corner,
         is_crossing: input.is_crossing,
@@ -392,7 +524,10 @@ export class EquipmentService {
     })
   }
 
-  public transferPipe(pipeId: number, targetPicketId: number): { moved_pipe_id: number; undo_token: string } {
+  public transferPipe(
+    pipeId: number,
+    targetPicketId: number,
+  ): { moved_pipe_id: number; undo_token: string } {
     const actor = this.rbac.requireEditor()
     const pipe = this.equipmentDao.getPipeById(pipeId)
     if (!pipe) throw new NotFoundError('Труба не найдена.')
@@ -426,7 +561,10 @@ export class EquipmentService {
     return { moved_pipe_id: pipe.id, undo_token: token }
   }
 
-  public movePicket(picketId: number, targetLineId: number): { moved_picket_id: number; pipes_moved: number; undo_token: string } {
+  public movePicket(
+    picketId: number,
+    targetLineId: number,
+  ): { moved_picket_id: number; pipes_moved: number; undo_token: string } {
     const actor = this.rbac.requireEditor()
     const picket = this.equipmentDao.getPicketById(picketId)
     if (!picket) throw new NotFoundError('Пикет не найден.')
@@ -454,7 +592,10 @@ export class EquipmentService {
     return { moved_picket_id: picket.id, pipes_moved: childLabels.length, undo_token: token }
   }
 
-  public moveLine(lineId: number, targetPipelineId: number): { moved_line_id: number; pipes_moved: number; undo_token: string } {
+  public moveLine(
+    lineId: number,
+    targetPipelineId: number,
+  ): { moved_line_id: number; pipes_moved: number; undo_token: string } {
     const actor = this.rbac.requireEditor()
     const line = this.equipmentDao.getLineById(lineId)
     if (!line) throw new NotFoundError('Линия не найдена.')

@@ -118,14 +118,26 @@ export class EquipmentDao {
     }
   }
 
-  public ensurePipeline(name: string, autoCreated = false, diameterMm = 1220): PipelineEntity {
+  public ensurePipeline(
+    name: string,
+    autoCreated = false,
+    diameterMm = 1220,
+    uploadLogId?: number | null,
+  ): PipelineEntity {
     const normalized = normalizePipelineName(name)
     const existing = this.findPipelineByNormalizedName(normalized)
     if (existing) return existing
     const res = this.db.run(
-      `INSERT INTO pipelines (name, normalized_name, diameter_mm, section_description, default_group_code, is_auto_created, created_at)
-       VALUES (?, ?, ?, '', 'К-1', ?, ?)`,
-      [name.trim(), normalized, diameterMm, autoCreated ? 1 : 0, new Date().toISOString()],
+      `INSERT INTO pipelines (name, normalized_name, diameter_mm, section_description, default_group_code, is_auto_created, created_by_upload_log_id, created_at)
+       VALUES (?, ?, ?, '', 'К-1', ?, ?, ?)`,
+      [
+        name.trim(),
+        normalized,
+        diameterMm,
+        autoCreated ? 1 : 0,
+        uploadLogId ?? null,
+        new Date().toISOString(),
+      ],
     )
     const row = this.db.get<Record<string, unknown>>('SELECT * FROM pipelines WHERE id = ?', [
       res.lastInsertRowid,
@@ -133,7 +145,11 @@ export class EquipmentDao {
     return this.mapPipeline(row)
   }
 
-  public ensureLine(pipelineId: number, name: string): LineEntity {
+  public ensureLine(
+    pipelineId: number,
+    name: string,
+    uploadLogId?: number | null,
+  ): LineEntity {
     const trimmed = name.trim()
     const existing = this.db.get<Record<string, unknown>>(
       'SELECT * FROM lines WHERE pipeline_id = ? AND name = ?',
@@ -147,14 +163,18 @@ export class EquipmentDao {
         sort_order: Number(existing.sort_order),
       }
     }
-    const res = this.db.run('INSERT INTO lines (pipeline_id, name, sort_order) VALUES (?, ?, 0)', [
-      pipelineId,
-      trimmed,
-    ])
+    const res = this.db.run(
+      'INSERT INTO lines (pipeline_id, name, sort_order, created_by_upload_log_id) VALUES (?, ?, 0, ?)',
+      [pipelineId, trimmed, uploadLogId ?? null],
+    )
     return { id: res.lastInsertRowid, pipeline_id: pipelineId, name: trimmed, sort_order: 0 }
   }
 
-  public ensurePicket(lineId: number, name: string): PicketEntity {
+  public ensurePicket(
+    lineId: number,
+    name: string,
+    uploadLogId?: number | null,
+  ): PicketEntity {
     const trimmed = name.trim()
     const existing = this.db.get<Record<string, unknown>>(
       'SELECT * FROM pickets WHERE line_id = ? AND name = ?',
@@ -168,10 +188,10 @@ export class EquipmentDao {
         sort_order: Number(existing.sort_order),
       }
     }
-    const res = this.db.run('INSERT INTO pickets (line_id, name, sort_order) VALUES (?, ?, 0)', [
-      lineId,
-      trimmed,
-    ])
+    const res = this.db.run(
+      'INSERT INTO pickets (line_id, name, sort_order, created_by_upload_log_id) VALUES (?, ?, 0, ?)',
+      [lineId, trimmed, uploadLogId ?? null],
+    )
     return { id: res.lastInsertRowid, line_id: lineId, name: trimmed, sort_order: 0 }
   }
 
@@ -225,14 +245,15 @@ export class EquipmentDao {
     is_measurable: boolean
     custom_period_months?: number | null
     raw_attributes_json?: string
+    created_by_upload_log_id?: number | null
   }): PipeEntity {
     const now = new Date().toISOString()
     const res = this.db.run(
       `INSERT INTO pipes
         (picket_id, label, length_m, latitude, longitude, group_code,
          is_corner, is_crossing, is_bandage, is_angle_marker, is_measurable,
-         custom_period_months, raw_attributes_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         custom_period_months, raw_attributes_json, created_by_upload_log_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.picket_id,
         input.label.trim(),
@@ -247,6 +268,7 @@ export class EquipmentDao {
         input.is_bandage ? 0 : input.is_measurable ? 1 : 0,
         input.custom_period_months ?? null,
         input.raw_attributes_json ?? '{}',
+        input.created_by_upload_log_id ?? null,
         now,
         now,
       ],
@@ -260,27 +282,34 @@ export class EquipmentDao {
       picket_id: number
       label: string
       length_m: number | null
+      latitude?: string | null
+      longitude?: string | null
       group_code: 'К-1' | 'К-2' | 'К-3'
       is_corner: boolean
       is_crossing: boolean
       is_bandage: boolean
       is_measurable: boolean
+      custom_period_months?: number | null
     },
   ): PipeEntity {
     this.db.run(
       `UPDATE pipes
-          SET picket_id = ?, label = ?, length_m = ?, group_code = ?,
-              is_corner = ?, is_crossing = ?, is_bandage = ?, is_measurable = ?, updated_at = ?
+          SET picket_id = ?, label = ?, length_m = ?, latitude = ?, longitude = ?, group_code = ?,
+              is_corner = ?, is_crossing = ?, is_bandage = ?, is_measurable = ?,
+              custom_period_months = ?, updated_at = ?
         WHERE id = ?`,
       [
         patch.picket_id,
         patch.label.trim(),
         patch.length_m,
+        patch.latitude ?? null,
+        patch.longitude ?? null,
         patch.group_code,
         patch.is_corner ? 1 : 0,
         patch.is_crossing ? 1 : 0,
         patch.is_bandage ? 1 : 0,
         patch.is_bandage ? 0 : patch.is_measurable ? 1 : 0,
+        patch.custom_period_months ?? null,
         new Date().toISOString(),
         pipeId,
       ],

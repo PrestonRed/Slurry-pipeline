@@ -18,6 +18,19 @@ const RUSSIAN_MONTHS: Record<string, number> = {
   дек: 12,
 }
 
+const naturalRuCollator = new Intl.Collator('ru', {
+  numeric: true,
+  sensitivity: 'base',
+})
+
+/**
+ * Natural numeric comparator for Russian hierarchy names:
+ * ПВ 1 < ПВ 2 < ПВ 10; ПК 0 < ПК 2 < ПК 10; 1,0,1 < 1,0,2 < 1,0,10.
+ */
+export function naturalCompareRu(a: string, b: string): number {
+  return naturalRuCollator.compare(a, b)
+}
+
 export interface ParsedRepairItem {
   repair_date: string | null
   raw_date_label: string
@@ -50,7 +63,7 @@ export function normalizePipelineName(name: string): string {
 }
 
 /**
- * Parses a numeric thickness or length value accepting Russian decimal comma and rounding to 0.01.
+ * Parses a numeric thickness value accepting Russian decimal comma and rounding to 0.01.
  * Returns `null` for empty or "Нет доступа" / "Н/Д" markers, `undefined` for unrecognized garbage.
  */
 export function parseThicknessCell(raw: unknown): number | null | undefined {
@@ -78,6 +91,28 @@ export function parseThicknessCell(raw: unknown): number | null | undefined {
 }
 
 /**
+ * Parses a pipe length cell (0.01..500.00 m), tolerating optional trailing "м"/"m" and decimal comma.
+ * Returns `null` for empty/dash, `undefined` for unrecognized text or out-of-range numbers.
+ */
+export function parseLengthCell(raw: unknown): number | null | undefined {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0 || raw > 500) return undefined
+    return Math.round(raw * 100) / 100
+  }
+  const text = String(raw).trim()
+  if (!text || text === '-' || text === '—') return null
+  const cleaned = text
+    .replace(/\s*(?:м|m)\.?$/i, '')
+    .replace(/\s+/g, '')
+    .replace(',', '.')
+  if (!/^\d+(\.\d+)?$/.test(cleaned)) return undefined
+  const num = Number(cleaned)
+  if (!Number.isFinite(num) || num <= 0 || num > 500) return undefined
+  return Math.round(num * 100) / 100
+}
+
+/**
  * Parses shop-floor repair notation such as "06.23 М", "окт.20 М", "02.15 Р", "2022 Р/П", "Р срочно 22г".
  */
 export function parseRepairEntry(rawText: string): ParsedRepairItem | null {
@@ -97,13 +132,9 @@ export function parseRepairEntry(rawText: string): ParsedRepairItem | null {
   const pad2 = (n: number) => String(n).padStart(2, '0')
   const expandYear = (y: number) => (y < 100 ? (y >= 70 ? 1900 + y : 2000 + y) : y)
 
-  // DD.MM.YYYY or DD.MM.YY
   const dmy = trimmed.match(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})/)
-  // MM.YYYY or MM.YY
   const my = !dmy ? trimmed.match(/(?:^|\s)(\d{1,2})\.(\d{2,4})(?:\s|$)/) : null
-  // Russian month abbreviation: "окт.20", "сент. 2019"
   const rusMonth = trimmed.match(/([а-яё]{3,4})\.?\s*(\d{2,4})/i)
-  // Standalone 4-digit year or "22г"
   const yearOnly = trimmed.match(/(?:^|\s)(20\d{2}|19\d{2})(?:\s|г|$)/i)
   const shortYearG = trimmed.match(/(\d{2})\s*г\b/i)
 
@@ -191,7 +222,8 @@ export function parsePipeDesignation(rawLabel: string): ParsedPipeDesignation {
 }
 
 /**
- * Converts an Excel date cell value (Date, serial number, or DD.MM.YYYY string) to ISO YYYY-MM-DD.
+ * Converts an Excel date cell value (Date, serial number, DD.MM.YYYY, DD/MM/YYYY, YYYY-MM-DD,
+ * YYYY.MM.DD, or Russian month formats) to ISO YYYY-MM-DD.
  */
 export function parseExcelDate(raw: unknown): string | null {
   if (raw === null || raw === undefined) return null
@@ -203,7 +235,6 @@ export function parseExcelDate(raw: unknown): string | null {
     return `${y}-${m}-${d}`
   }
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 30000 && raw < 80000) {
-    // Excel epoch 1899-12-30
     const ms = Date.UTC(1899, 11, 30) + Math.round(raw) * 86_400_000
     const dt = new Date(ms)
     const y = dt.getUTCFullYear()
@@ -213,17 +244,50 @@ export function parseExcelDate(raw: unknown): string | null {
   }
   const text = String(raw).trim()
   if (!text) return null
-  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})/)
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`
-  const dmy = text.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})/)
-  if (dmy) {
-    const day = Number(dmy[1])
-    const month = Number(dmy[2])
-    const rawY = Number(dmy[3])
-    const year = rawY < 100 ? 2000 + rawY : rawY
+
+  const iso = text.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/)
+  if (iso) {
+    const year = Number(iso[1])
+    const month = Number(iso[2])
+    const day = Number(iso[3])
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 1990 && year <= 2100) {
       return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
     }
   }
+
+  const dmy = text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/)
+  if (dmy) {
+    const day = Number(dmy[1])
+    const month = Number(dmy[2])
+    const rawY = Number(dmy[3])
+    const year = rawY < 100 ? (rawY >= 70 ? 1900 + rawY : 2000 + rawY) : rawY
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 1990 && year <= 2100) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    }
+  }
+
+  const dayRusMonth = text.match(/^(\d{1,2})\s+([а-яё]{3,4})[а-яё.]*\s+(\d{2,4})/i)
+  if (dayRusMonth) {
+    const day = Number(dayRusMonth[1])
+    const key = dayRusMonth[2].toLowerCase()
+    const month = RUSSIAN_MONTHS[key] ?? RUSSIAN_MONTHS[key.slice(0, 3)]
+    const rawY = Number(dayRusMonth[3])
+    const year = rawY < 100 ? 2000 + rawY : rawY
+    if (month && day >= 1 && day <= 31 && year >= 1990 && year <= 2100) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    }
+  }
+
+  const rusMonthYear = text.match(/^([а-яё]{3,4})[а-яё.]*\s*(\d{2,4})$/i)
+  if (rusMonthYear) {
+    const key = rusMonthYear[1].toLowerCase()
+    const month = RUSSIAN_MONTHS[key] ?? RUSSIAN_MONTHS[key.slice(0, 3)]
+    const rawY = Number(rusMonthYear[2])
+    const year = rawY < 100 ? 2000 + rawY : rawY
+    if (month && year >= 1990 && year <= 2100) {
+      return `${year}-${String(month).padStart(2, '0')}-01`
+    }
+  }
+
   return null
 }

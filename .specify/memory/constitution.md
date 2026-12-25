@@ -173,9 +173,18 @@ AD/LDAP, SMTP, and local LLM services.
 2. **Pre-Merge Local Gates**: Before every commit/MR, run `uv lock --check`, `ruff format --check`,
    `ruff check`, `mypy --strict`, `pytest --cov` (≥ 80%), frontend typecheck/lint/build, and
    `review_ui_kit_usage` + browser visual QA for UI screens.
-3. **Git & Release Hygiene**: Primary branches `master` and `dev`; release branches `release-X.Y.Z`;
-   immutable production tags `X.Y.Z` (without `v` prefix); hotfixes merged back into `dev`;
-   rollbacks performed via previous release artifact without rewriting `master` history.
+3. **Git Branching & Merge Governance (NON-NEGOTIABLE)**:
+   - **No direct work on `master`**: Every new feature, change request, bug fix, or documentation
+     update MUST be developed in its own dedicated branch created from `master` (naming:
+     `NNN-feature-name` for SDD features, or `feat/<slug>`, `fix/<slug>`, `docs/<slug>`). Direct
+     commits to `master` are strictly forbidden.
+   - **Explicit approval required before merging into `master`**: Merging any branch into `master`
+     (and pushing `master` to `origin`) is strictly prohibited until the user has reviewed the
+     results and explicitly given permission to merge.
+   - **Review & release hygiene**: Feature branches may be pushed to `origin/<branch>` for review
+     or backup without touching `master`. Release branches `release-X.Y.Z` and immutable tags
+     `X.Y.Z` are cut only from approved `master` commits; history of `master` MUST NEVER be
+     rewritten.
 4. **AI-Assisted Code Policy**: All AI-generated code MUST be verified against this constitution,
    linters, tests, and human review. Private business documents MUST NOT be leaked to unauthorized
    external services.
@@ -194,4 +203,4 @@ MUST verify compliance with these principles.
   governance/principle changes, `MINOR` for new principles or material expansions, `PATCH` for
   clarifications) and MUST update `Last Amended` and include a Sync Impact Report during review.
 
-**Version**: 1.2.0 | **Ratified**: 2026-12-10 | **Last Amended**: 2026-12-24 (Promoted customer KPI layout with emergency & coverage metrics, 24-month forecast chart, Excel template download, upload rollback, and enhanced sector/cascade controls into MVP Stage 1 per customer review 15-24.12.2026)
+**Version**: 1.3.0 | **Ratified**: 2026-12-10 | **Last Amended**: 2026-12-26 (Added NON-NEGOTIABLE Git Branching & Merge Governance: all new development MUST happen in dedicated branches; merging into `master` requires explicit user approval)
